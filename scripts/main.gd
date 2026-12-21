@@ -166,9 +166,10 @@ func add_stats(body: VBoxContainer) -> void:
 		Business.CAMPAIGNS[game.campaign].name, Business.PRICES[game.price].name
 	], "trend", GREEN, GREEN_SOFT)
 	var forecast := game.forecast()
-	add_stat(stats, "当前场地", game.venue().name, "%s · %s / 天" % [
-		power_text(float(game.venue().power_mw)), money(game.venue().rent)
-	], "rack", VIOLET, VIOLET_SOFT)
+	var venue_hint := "%s · %s / 天" % [power_text(float(game.venue().power_mw)), money(game.venue().rent)]
+	if game.location == Business.Site.OWNED:
+		venue_hint = "维护 %s / 天 · 自营吞吐 %d%%" % [money(game.venue().rent), roundi(game.throughput_factor() * 100)]
+	add_stat(stats, "当前场地", game.venue().name, venue_hint, "rack", VIOLET, VIOLET_SOFT)
 	if game.location == 0:
 		var danger := game.neighbors + int(forecast.goodwill) <= Business.EVICTION_THRESHOLD
 		add_stat(stats, "邻里好感", "%d / 100" % game.neighbors, "%d dBA · 今日 %+d" % [
@@ -291,6 +292,10 @@ func add_hardware(workspace: HBoxContainer) -> void:
 		quiet_button.tooltip_text = "降噪 8 dBA，吞吐和并发下降 25%。"
 		quiet_button.pressed.connect(toggle_quiet)
 		indicators_line.add_child(quiet_button)
+	elif game.location >= Business.Site.PARK and not game.finished:
+		var planner := action("机房招租" if game.location == Business.Site.OWNED else "园区扩张", "soft")
+		planner.pressed.connect(show_campus)
+		indicators_line.add_child(planner)
 	content.add_child(section_heading("算力机房", indicators_line))
 	var hero := panel(Color("#24252a"), Color.TRANSPARENT, 11)
 	hero.clip_contents = true
@@ -319,6 +324,8 @@ func add_hardware(workspace: HBoxContainer) -> void:
 		caption += " · 预计 %d dBA" % game.utilities().noise
 	else:
 		caption += " · " + power_text(float(game.venue().power_mw))
+		if game.location >= Business.Site.FULL:
+			caption += " · 吞吐 %d%%" % roundi(game.throughput_factor() * 100)
 	hero_label.add_child(words(caption, 11, Color("#fff1e9"), true))
 	overlay_column.add_child(spacer(true))
 	var indicators := row(10)
@@ -468,11 +475,13 @@ func add_settlement(workspace: HBoxContainer) -> void:
 	content.add_child(words("今日账单", 13, INK, true))
 	var ledger := column(4)
 	content.add_child(ledger)
-	ledger_pair(ledger, "预计收入", money(forecast.revenue), GREEN)
+	ledger_pair(ledger, "订单收入", money(int(forecast.revenue) - int(forecast.facility_income)), GREEN)
+	if game.location == Business.Site.OWNED:
+		ledger_pair(ledger, "分区租金收入", money(forecast.facility_income), GREEN)
 	for line in [
 		["计算卡租金", forecast.hardware],
 		["电费 · %d kWh" % forecast.kwh, forecast.energy],
-		["场地租金", forecast.site],
+		["机房维护" if game.location == Business.Site.OWNED else "场地租金", forecast.site],
 		["广告投放", forecast.ads],
 		["贷款日息", forecast.interest],
 	]:
@@ -575,6 +584,9 @@ func close_day() -> void:
 	selected = {}
 	message_is_error = int(report.net) < 0
 	message = "第 %d 天结算 · %d 单交付 · %s" % [report.day, report.completed, signed_money(report.net)]
+	if report.get("facility_opened", false):
+		message = "自建机房已投运。可签分区租约，也可保留全量自营吞吐。"
+		message_is_error = false
 	render()
 	if game.finished:
 		show_results()
@@ -653,7 +665,7 @@ func apply_market(advertising: bool, index: int) -> void:
 func show_locations() -> void:
 	var content := open_dialog("场地协议", 563)
 	content.add_child(paragraph("家里免场租，但要付电费，也可能收到噪音投诉。搬入机房后按协议付租金。签约供电容量超过 1 GW 时，开放模型微调。"))
-	for index in range(Business.LOCATIONS.size()):
+	for index in range(Business.Site.FULL + 1):
 		var offer: Dictionary = Business.LOCATIONS[index]
 		var current := index == game.location
 		var suffix := " · 当前场地" if current else " · 累计交付 %d 单" % offer.deals
@@ -661,14 +673,23 @@ func show_locations() -> void:
 		var label := "%s\n%s · 签约费 %s · %s / 天" % [
 			title, power_text(float(offer.power_mw)), money(offer.signing_fee), money(offer.rent)
 		]
+		if index == Business.Site.FULL:
+			label += " · 吞吐 135%"
 		var button := dialog_choice(content, label, current)
 		button.custom_minimum_size.y = 58
 		button.disabled = game.finished or index <= game.location or game.delivered < int(offer.deals)
+		if index == Business.Site.FULL and game.location < Business.Site.PARK:
+			button.disabled = true
+			button.tooltip_text = "请先入住园区，再签整机房租约。"
 		button.pressed.connect(apply_location.bind(index))
 	if game.location == 0:
 		content.add_child(paragraph("邻里好感 %d / 100。降到 %d 或更低时，你会被要求搬离，经营结束。" % [
 			game.neighbors, Business.EVICTION_THRESHOLD
 		], 12, ORANGE))
+	elif game.location >= Business.Site.PARK and not game.finished:
+		var expansion := action("进入机房招租" if game.location == Business.Site.OWNED else "查看园区扩张", "soft")
+		expansion.pressed.connect(show_campus)
+		content.add_child(expansion)
 
 
 func apply_location(index: int) -> void:
@@ -679,11 +700,80 @@ func apply_location(index: int) -> void:
 	update_status(issue, "已签署 %s。场租和电费从今天开始按新协议结算。" % Business.LOCATIONS[index].name)
 
 
+func show_campus() -> void:
+	if game.location == Business.Site.OWNED:
+		show_tenancies()
+		return
+	var content := open_dialog("园区扩张", 534)
+	content.add_child(paragraph("整机房可以立即提升自营任务吞吐。也可以预订电力接入，在当前机房继续营业，等自建机房完工后再搬。"))
+	ledger_pair(content, "已签约建设容量", power_text(game.project_power_mw()), INK, true)
+	var eligible := game.project_power_mw() >= Business.BUILD_POWER_MW
+	if not eligible:
+		var connect_power := dialog_choice(content, "预订 16 GW 接入 · 一次性 %s" % money(Business.GRID_FEE), false)
+		connect_power.disabled = game.delivered < Business.EXPANSION_DEALS or game.finished
+		connect_power.pressed.connect(apply_grid_reservation)
+		content.add_child(paragraph("累计交付 %d 单后可预订接入或签整机房协议。预约只用于新机房建设。" % Business.EXPANSION_DEALS, 12))
+	content.add_child(words("自建机房", 15, INK, true))
+	if game.construction_days > 0:
+		content.add_child(paragraph("工程进行中 · 剩余 %d 天。完工次日自动迁入。" % game.construction_days, 13, GREEN))
+	else:
+		var build := dialog_choice(content, "启动建设 · %s · %d 天" % [money(Business.BUILD_COST), Business.BUILD_DAYS], false)
+		build.disabled = game.finished or not eligible
+		build.pressed.connect(apply_construction)
+		content.add_child(paragraph("至少 16 GW 才能开工。投运后缴纳机房维护费，可把 4、8 或 12 GW 分区租给客户。", 12))
+
+
+func apply_grid_reservation() -> void:
+	var issue := game.reserve_grid()
+	close_dialog()
+	update_status(issue, "已锁定 16 GW 建设容量。")
+	if issue.is_empty():
+		show_campus()
+
+
+func apply_construction() -> void:
+	var issue := game.start_construction()
+	close_dialog()
+	update_status(issue, "已支付建造费，预计 %d 天后投运。" % Business.BUILD_DAYS)
+
+
+func show_tenancies() -> void:
+	var content := open_dialog("机房招租", 535)
+	var active := game.tenant_contract()
+	var reserved := int(active.get("power_gw", 0))
+	ledger_pair(content, "自用容量", power_text(Business.BUILD_POWER_MW - reserved * 1_000), GREEN, true)
+	ledger_pair(content, "当前自营吞吐", "%d%%" % roundi(game.throughput_factor() * 100), INK)
+	if not active.is_empty():
+		content.add_child(paragraph("%s · 已租 %d GW · 剩 %d 天 · 每日收入 %s" % [
+			active.name, reserved, game.tenant_days, money(active.daily)
+		], 13, GREEN))
+	else:
+		content.add_child(paragraph("机房目前全部自用。接受租约后会增加电费，并在整段租期内占用部分容量。"))
+	for index in range(Business.TENANCIES.size()):
+		var offer: Dictionary = Business.TENANCIES[index]
+		var label := "%s · %d GW · %d 天\n%s / 天 · 签后自营吞吐 %d%%" % [
+			offer.name, offer.power_gw, offer.days, money(offer.daily),
+			roundi(game.throughput_factor(int(offer.power_gw)) * 100)
+		]
+		var button := dialog_choice(content, label, game.tenant_index == index)
+		button.custom_minimum_size.y = 56
+		button.disabled = game.finished or not active.is_empty()
+		button.pressed.connect(apply_tenant.bind(index))
+
+
+func apply_tenant(index: int) -> void:
+	var issue := game.sign_tenant(index)
+	close_dialog()
+	update_status(issue, "已签约 %s，今日开始计租。" % Business.TENANCIES[index].name)
+
+
 func show_bank() -> void:
 	var content := open_dialog("银行贷款", 504)
-	content.add_child(paragraph("每晚按未偿贷款计息，日利率 %.1f%%。净资产等于现金减去贷款本金。" % [Business.INTEREST_RATE * 100.0]))
+	content.add_child(paragraph("每晚按未偿贷款计息，日利率 %.1f%%。净资产等于现金加自有机房账面价值，再扣除贷款本金。" % [Business.INTEREST_RATE * 100.0]))
 	ledger_pair(content, "当前贷款", money(game.debt), INK, true)
 	ledger_pair(content, "剩余授信", money(Business.CREDIT_LIMIT - game.debt), GREEN)
+	if game.property_value() > 0:
+		ledger_pair(content, "自有机房账面价值", money(game.property_value()), INK)
 	var offers := row(6)
 	content.add_child(offers)
 	for amount in [50_000, 120_000, 250_000]:
@@ -727,7 +817,7 @@ func show_help() -> void:
 	help_step(content, "1", "让客户找到你", "开局只能租赁算力。用降价或广告拿首批订单，交付后客户会带来转介绍。")
 	help_step(content, "2", "控制居家噪音", "家中每天只付电费和设备租金。静音会降低噪音和吞吐，邻里好感降到 20 就会被要求搬离。")
 	help_step(content, "3", "签约扩张", "累计 2 单后可部署模型。入住共享机房并累计 4 单后开放并发服务，园区签约容量超过 1 GW 后开放微调。")
-	help_step(content, "4", "结算各项开支", "微调可以跨天占卡。每天扣电费、租金、投放和贷款利息，交付时收款。")
+	help_step(content, "4", "扩大机房", "整租机房可提高吞吐。锁定至少 16 GW 后可自建，再决定把多少容量出租。")
 	var start := action("开始运营", "primary")
 	start.pressed.connect(close_dialog)
 	content.add_child(start)
@@ -746,7 +836,7 @@ func help_step(parent: VBoxContainer, number: String, title: String, explanation
 
 func show_reset() -> void:
 	var content := open_dialog("重新开始", 407)
-	content.add_child(paragraph("开启新一轮 7 天经营，当前进度会清空。"))
+	content.add_child(paragraph("开启新一轮 %d 天经营，当前进度会清空。" % Business.MAX_DAY))
 	var confirm := action("开始新一局", "primary")
 	confirm.pressed.connect(start_again)
 	content.add_child(confirm)
@@ -782,6 +872,10 @@ func show_results() -> void:
 	content.add_child(paragraph("已交付 %d 单，完成 %d 个微调项目。剩余贷款 %s。" % [
 		game.delivered, game.trained, money(game.debt)
 	]))
+	if game.property_value() > 0:
+		content.add_child(paragraph("自有机房账面价值 %s，累计分区租金 %s。" % [
+			money(game.property_value()), money(game.tenant_total)
+		]))
 	if game.end_reason == "evicted":
 		content.add_child(paragraph("邻里好感降到 %d。下轮可以开静音、少租设备或提前搬进机房。" % game.neighbors))
 	elif not won:

@@ -5,11 +5,18 @@ const TARGET_CASH := 450_000
 const MAX_DAY := 16
 const TRAINING_VRAM := 16
 const TRAINING_GATE_MW := 1_000
+const BUILD_POWER_MW := 16_000
+const EXPANSION_DEALS := 14
+const GRID_FEE := 45_000
+const BUILD_COST := 120_000
+const BUILD_DAYS := 2
+const FACILITY_BOOK_VALUE := 80_000
 const EVICTION_THRESHOLD := 20
 const CREDIT_LIMIT := 300_000
 const INTEREST_RATE := 0.006
 
 enum Service { SINGLE, MULTI, TRAINING, RENTAL }
+enum Site { HOME, SHARED, PARK, FULL, OWNED }
 
 const HARDWARE := [
 	{"name": "A100 80GB", "vram": 80, "speed": 20, "parallel": 12, "rent": 6_000, "idle_kw": 0.17, "load_kw": 0.42, "idle_db": 38, "load_db": 47},
@@ -27,6 +34,14 @@ const LOCATIONS := [
 	{"name": "家中机房", "power_mw": 0.012, "rent": 0, "signing_fee": 0, "deals": 0, "tariff": 1.5, "scale": 1},
 	{"name": "共享托管机房", "power_mw": 80.0, "rent": 5_000, "signing_fee": 22_000, "deals": 3, "tariff": 1.2, "scale": 18},
 	{"name": "园区算力协议", "power_mw": 1_250.0, "rent": 16_000, "signing_fee": 75_000, "deals": 9, "tariff": 0.95, "scale": 55},
+	{"name": "整机房长租", "power_mw": 16_000.0, "rent": 28_000, "signing_fee": 95_000, "deals": EXPANSION_DEALS, "tariff": 0.85, "scale": 100},
+	{"name": "自建机房", "power_mw": 16_000.0, "rent": 9_000, "tariff": 0.82, "scale": 105},
+]
+
+const TENANCIES := [
+	{"name": "高校计算中心", "power_gw": 4, "daily": 17_000, "days": 2},
+	{"name": "模型服务商", "power_gw": 8, "daily": 30_000, "days": 3},
+	{"name": "企业专属分区", "power_gw": 12, "daily": 46_000, "days": 4},
 ]
 
 const CAMPAIGNS := [
@@ -83,7 +98,12 @@ var cash := STARTING_CASH
 var debt := 0
 var delivered := 0
 var trained := 0
-var location := 0
+var location := Site.HOME
+var grid_reserved := false
+var construction_days := 0
+var tenant_index := -1
+var tenant_days := 0
+var tenant_total := 0
 var campaign := 0
 var price := 0
 var neighbors := 100
@@ -97,7 +117,11 @@ var history: Array[Dictionary] = []
 
 
 func net_worth() -> int:
-	return cash - debt
+	return cash - debt + property_value()
+
+
+func property_value() -> int:
+	return FACILITY_BOOK_VALUE if location == Site.OWNED else 0
 
 
 func won() -> bool:
@@ -179,9 +203,13 @@ func set_price(index: int) -> String:
 
 
 func sign_location(index: int) -> String:
+	if finished or index < Site.SHARED or index > Site.FULL:
+		return "当前无法签署这份机房协议。"
 	var offer: Dictionary = LOCATIONS[index]
 	if index <= location:
 		return "只能签署更大规模的机房协议。"
+	if index == Site.FULL and location < Site.PARK:
+		return "请先进入园区机房，再签整机房长租协议。"
 	if delivered < int(offer.deals):
 		return "交付 %d 单后，机房才会开放这份协议。" % int(offer.deals)
 	var costs := forecast()
@@ -191,6 +219,75 @@ func sign_location(index: int) -> String:
 	cash -= int(offer.signing_fee)
 	location = index
 	quiet = false
+	return ""
+
+
+func project_power_mw() -> float:
+	return maxf(float(venue().power_mw), BUILD_POWER_MW if grid_reserved else 0.0)
+
+
+func reserve_grid() -> String:
+	if finished or location < Site.PARK or delivered < EXPANSION_DEALS:
+		return "进入园区并累计交付 %d 单后可以预订接入容量。" % EXPANSION_DEALS
+	if project_power_mw() >= BUILD_POWER_MW:
+		return "已具备 16 GW 建设容量。"
+	if cash < GRID_FEE + int(forecast().costs):
+		return "现金不足以付接入费和今天的开支。"
+	cash -= GRID_FEE
+	grid_reserved = true
+	return ""
+
+
+func start_construction() -> String:
+	if finished or location == Site.OWNED or construction_days > 0:
+		return "当前无法启动新的机房建设。"
+	if project_power_mw() < BUILD_POWER_MW:
+		return "自建机房需要至少 16 GW 的已签约接入容量。"
+	if day + BUILD_DAYS + int(TENANCIES[0].days) - 1 > MAX_DAY:
+		return "剩余经营日不足以完工并交付最短的出租协议。"
+	if cash < BUILD_COST + int(forecast().costs):
+		return "现金不足以支付建造费和今天的开支。"
+	cash -= BUILD_COST
+	construction_days = BUILD_DAYS
+	return ""
+
+
+func tenant_contract() -> Dictionary:
+	return {} if tenant_index < 0 else TENANCIES[tenant_index]
+
+
+func throughput_factor(leased_gw: int = -1) -> float:
+	if location == Site.OWNED:
+		if leased_gw < 0:
+			leased_gw = int(tenant_contract().get("power_gw", 0))
+		return 1.5 - leased_gw * 0.04
+	if location == Site.FULL:
+		return 1.35
+	return 0.75 if quiet else 1.0
+
+
+func sign_tenant(index: int) -> String:
+	if finished or location != Site.OWNED:
+		return "自建机房投运后才能出租分区。"
+	if tenant_index >= 0:
+		return "现有租约结束后才能签下一份。"
+	if market_locked():
+		return "请在今天派单前签署租约，避免变更已承诺的吞吐。"
+	var offer: Dictionary = TENANCIES[index]
+	var days_remaining := MAX_DAY - day + 1
+	if int(offer.days) > days_remaining:
+		return "经营期内无法履行完整的租约。"
+	var limited := throughput_factor(int(offer.power_gw))
+	for slot in range(jobs.size()):
+		var job := jobs[slot]
+		if not job.is_empty():
+			var term := int(offer.days)
+			var possible := term * capacity(slot, int(job.order.type), limited)
+			possible += (days_remaining - term) * capacity(slot, int(job.order.type))
+			if int(job.remaining) > possible:
+				return "签约会导致正在执行的微调无法在经营期内完成。"
+	tenant_index = index
+	tenant_days = int(offer.days)
 	return ""
 
 
@@ -262,7 +359,7 @@ func set_model(slot: int, model: int) -> String:
 	return ""
 
 
-func capacity(slot: int, service: int = Service.RENTAL) -> int:
+func capacity(slot: int, service: int = Service.RENTAL, factor: float = -1.0) -> int:
 	if not leased[slot]:
 		return 0
 	var multiplier := 5
@@ -270,14 +367,14 @@ func capacity(slot: int, service: int = Service.RENTAL) -> int:
 		if installed[slot] < 0:
 			return 0
 		multiplier = int(MODELS[installed[slot]].speed)
-	return floori(int(HARDWARE[slot].speed) * multiplier * (0.75 if quiet else 1.0))
+	return floori(int(HARDWARE[slot].speed) * multiplier * (throughput_factor() if factor < 0.0 else factor))
 
 
 func concurrency(slot: int) -> int:
 	if not leased[slot] or installed[slot] < 0:
 		return 0
 	var limit := float(HARDWARE[slot].parallel) / int(MODELS[installed[slot]].parallel_cost)
-	return floori(limit * (0.75 if quiet else 1.0))
+	return floori(limit * throughput_factor())
 
 
 func assigned_slot(order_id: String) -> int:
@@ -350,6 +447,7 @@ func utilities() -> Dictionary:
 		var db := float(hardware.idle_db) if job.is_empty() else float(hardware.load_db)
 		sound += pow(10.0, (db - (8.0 if quiet else 0.0)) / 10.0)
 	kwh *= float(venue().scale) * (0.82 if quiet else 1.0)
+	kwh += int(tenant_contract().get("power_gw", 0)) * 300
 	var noise := roundi(10.0 * log(sound) / log(10.0))
 	var goodwill := 0
 	if location == 0:
@@ -364,9 +462,11 @@ func forecast() -> Dictionary:
 	var revenue := 0
 	var completed := 0
 	var training := 0
+	var facility_income := 0
 	var costs := {"hardware": 0, "energy": 0, "site": 0, "ads": 0, "interest": 0}
 	var use := utilities()
 	if not finished:
+		facility_income = int(tenant_contract().get("daily", 0))
 		for slot in range(jobs.size()):
 			var job := jobs[slot]
 			if not job.is_empty() and int(job.remaining) <= capacity(slot, int(job.order.type)):
@@ -383,7 +483,8 @@ func forecast() -> Dictionary:
 	for cost in costs.values():
 		total += int(cost)
 	return {
-		"revenue": revenue, "costs": total, "net": revenue - total, "completed": completed,
+		"revenue": revenue + facility_income, "facility_income": facility_income, "costs": total,
+		"net": revenue + facility_income - total, "completed": completed,
 		"training": training, "hardware": costs.hardware, "energy": costs.energy,
 		"site": costs.site, "ads": costs.ads, "interest": costs.interest,
 		"noise": use.noise, "goodwill": use.goodwill, "kwh": use.kwh,
@@ -410,6 +511,11 @@ func settle() -> Dictionary:
 			results.append({"title": job.order.title, "text": "微调 %d%%" % percent, "paid": false})
 	report["results"] = results
 	cash += int(report.net)
+	tenant_total += int(report.facility_income)
+	if tenant_days > 0:
+		tenant_days -= 1
+		if tenant_days == 0:
+			tenant_index = -1
 	delivered += int(report.completed)
 	trained += int(report.training)
 	neighbors = clampi(neighbors + int(report.goodwill), 0, 100)
@@ -424,4 +530,9 @@ func settle() -> Dictionary:
 	finished = not end_reason.is_empty()
 	if not finished:
 		day += 1
+		if construction_days > 0:
+			construction_days -= 1
+			if construction_days == 0:
+				location = Site.OWNED
+				report["facility_opened"] = true
 	return report

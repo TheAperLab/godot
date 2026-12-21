@@ -64,6 +64,7 @@ func _initialize() -> void:
 	expect(game.forecast().training == 1, "The completed training job pays on day two")
 	game.settle()
 	expect(game.trained == 1 and game.jobs[2].is_empty(), "Training milestone records once")
+	verify_facility_growth(game)
 
 	var eviction := Business.new()
 	expect(eviction.lease(2).is_empty() and eviction.set_price(1).is_empty(), "Stage a loud home job")
@@ -76,6 +77,61 @@ func _initialize() -> void:
 	if failures == 0:
 		print("Expansion smoke test passed.")
 	quit(1 if failures > 0 else 0)
+
+
+func verify_facility_growth(game: Business) -> void:
+	expect(not game.start_construction().is_empty(), "1.25 GW park cannot start construction")
+	expect(not game.reserve_grid().is_empty(), "Grid expansion requires the delivery milestone")
+	expect(not game.sign_location(Business.Site.FULL).is_empty(), "Whole facility lease is a mid-game option")
+	expect(game.set_model(1, 1).is_empty() and game.set_model(2, 1).is_empty(), "Prepare expansion orders")
+	place(game, 2, 0)
+	place(game, 0, 1)
+	place(game, 1, 2)
+	game.settle()
+	expect(game.day == 8 and game.delivered == Business.EXPANSION_DEALS, "Expansion is reachable from a fresh start by day eight")
+	expect(game.reserve_grid().is_empty() and game.project_power_mw() == 16_000.0, "A separate grid reservation meets the inclusive threshold")
+	expect(game.location == Business.Site.PARK, "Reserving project power does not increase the current facility")
+	var cash_before := game.cash
+	expect(game.start_construction().is_empty() and game.cash == cash_before - Business.BUILD_COST, "Construction charges once")
+	expect(not game.start_construction().is_empty() and not game.sign_tenant(0).is_empty(), "No duplicate construction or tenancy before opening")
+	game.settle()
+	expect(game.construction_days == 1 and game.location == Business.Site.PARK, "Operations continue at the park during construction")
+	var opening := game.settle()
+	expect(opening.get("facility_opened", false) and game.location == Business.Site.OWNED, "Construction opens after two settlements")
+	expect(game.property_value() == Business.FACILITY_BOOK_VALUE and game.forecast().site == 9_000, "Owned facility has book value and maintenance")
+	var own_capacity := game.capacity(0)
+	var power_bill := int(game.forecast().energy)
+	expect(game.sign_tenant(1).is_empty(), "Lease 8 GW of the owned facility")
+	expect(game.capacity(0) < own_capacity and game.forecast().energy > power_bill, "Occupancy reduces own throughput and adds power cost")
+	expect(not game.sign_tenant(2).is_empty(), "A committed lease cannot be replaced early")
+	place(game, 2, 0)
+	place(game, 1, 1)
+	var first_rent := game.settle()
+	expect(first_rent.facility_income == 30_000 and first_rent.revenue > 30_000, "Rent and GPU services can earn on the same day")
+	expect(game.set_model(1, 0).is_empty(), "Fit an efficient model during the tenancy")
+	place(game, 1, 2)
+	game.settle()
+	place(game, 2, 0)
+	place(game, 0, 1)
+	place(game, 1, 2)
+	game.settle()
+	expect(game.tenant_total == 90_000 and game.tenant_days == 0, "Three-day lease collects exactly three payments")
+	expect(game.capacity(0) == own_capacity and game.forecast().facility_income == 0, "Expired lease releases capacity and stops billing")
+	expect(game.sign_tenant(2).is_empty(), "A four-day lease can cover the final four days")
+	for slot in range(Business.HARDWARE.size()):
+		expect(game.release(slot).is_empty(), "A property operator can stop GPU rental before the final stretch")
+	while not game.finished:
+		game.settle()
+	expect(game.tenant_total == 274_000 and game.won(), "The full game can be won by expanding and collecting property rent")
+
+	var whole_lease := Business.new()
+	whole_lease.location = Business.Site.PARK
+	whole_lease.delivered = Business.EXPANSION_DEALS
+	expect(whole_lease.lease(0).is_empty(), "Stage whole-facility tenant")
+	var earlier_capacity := whole_lease.capacity(0)
+	expect(whole_lease.sign_location(Business.Site.FULL).is_empty(), "Whole facility can be rented directly")
+	expect(whole_lease.project_power_mw() == 16_000.0 and whole_lease.capacity(0) > earlier_capacity, "Full lease raises the power allocation and job capacity")
+	expect(whole_lease.forecast().site == 28_000 and not whole_lease.sign_tenant(0).is_empty(), "Rented property bills full rent and cannot be sublet")
 
 
 func place(game: Business, slot: int, offer: int) -> void:
