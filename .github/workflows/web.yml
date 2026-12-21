@@ -1,0 +1,74 @@
+name: Godot Web demo
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+env:
+  GODOT_VERSION: 4.5.1
+
+concurrency:
+  group: godot-web-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install Godot
+        shell: bash
+        run: |
+          editor="Godot_v${GODOT_VERSION}-stable_linux.x86_64"
+          release_url="https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable"
+          curl --fail --location --retry 3 "${release_url}/${editor}.zip" -o "${RUNNER_TEMP}/godot.zip"
+          unzip -q "${RUNNER_TEMP}/godot.zip" -d "${RUNNER_TEMP}"
+          mkdir -p "${RUNNER_TEMP}/godot-bin"
+          ln -s "${RUNNER_TEMP}/${editor}" "${RUNNER_TEMP}/godot-bin/godot"
+          echo "${RUNNER_TEMP}/godot-bin" >> "$GITHUB_PATH"
+      - name: Verify simulation and startup
+        run: |
+          godot --headless --path . --editor --import
+          godot --headless --path . --script res://scripts/main.gd --check-only
+          timeout 30s godot --headless --path . --script res://tests/expansion_smoke.gd
+          godot --headless --path . --quit-after 3 2>&1 | tee "${RUNNER_TEMP}/startup.log"
+          ! grep -Ei 'script error|^error:' "${RUNNER_TEMP}/startup.log"
+      - name: Install Web template and export
+        run: |
+          release_url="https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable"
+          curl --fail --location --retry 3 "${release_url}/Godot_v${GODOT_VERSION}-stable_export_templates.tpz" -o "${RUNNER_TEMP}/templates.tpz"
+          templates="${XDG_DATA_HOME:-${HOME}/.local/share}/godot/export_templates/${GODOT_VERSION}.stable"
+          mkdir -p "$templates" build/web
+          unzip -jo "${RUNNER_TEMP}/templates.tpz" 'templates/web_nothreads_release.zip' -d "$templates"
+          godot --headless --path . --export-release Web build/web/index.html
+          cp assets/OFL.txt build/web/OFL.txt
+          test -s build/web/index.html
+          test -s build/web/index.js
+          test -s build/web/index.wasm
+          test -s build/web/index.pck
+      - uses: actions/upload-artifact@v7
+        with:
+          name: compute-yard-web
+          path: build/web
+          if-no-files-found: error
+      - uses: actions/upload-pages-artifact@v4
+        if: github.event.repository.has_pages && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && github.event_name != 'pull_request'
+        with:
+          path: build/web
+
+  deploy:
+    if: github.event.repository.has_pages && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/deploy-pages@v4
+        id: deploy

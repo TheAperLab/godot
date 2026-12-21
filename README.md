@@ -1,0 +1,54 @@
+# 算力工场 · Compute Yard
+
+一款单局 16 天的浏览器经营游戏。从家里的 ¥200,000 和零客流起步，争取在经营期结束时达到 ¥450,000 净资产并交付至少一个微调项目。
+
+- 开局只接裸卡租赁。降价能增加询单，三个付费推广档位能带来更多可选订单。老客户会介绍新客流。
+- 累计交付两单开放模型部署。累计交付四单并签入机房后开放多人并发。只有签约供电容量 **超过 1 GW** 才开放模型微调。GW 表示游戏中的机房供电容量，设备处理速度另用吞吐单位计量。
+- 每台卡同时接一单。微调使用指定模型和额外显存，可以跨天，完成前会继续占用设备。
+- 家中免场租，仍收电费。有噪音投诉时邻里好感会下降，降到 20 或以下就会被要求搬离。静音可降噪，代价是降低吞吐与并发。
+- 搬进共享机房或签署园区协议要付签约费和每日场租。贷款按余额每天计息，净资产会扣除贷款本金。
+
+显卡、模型、成本、供电容量与经营时长都采用模拟数值。
+
+## 本地运行
+
+优先从 GitHub Actions 下载现成的 `compute-yard-web` 构建产物，解压后即可用本地静态服务器试玩。需要编辑场景时可用 Godot 4.5.1 打开 `project.godot`。
+
+```sh
+python -m http.server 8000 --bind 127.0.0.1 --directory ./compute-yard-web
+```
+
+本地试玩地址是 `http://127.0.0.1:8000`。桌面浏览器的横屏窗口适合完整查看经营面板。
+
+## GitHub Actions
+
+`Godot Web demo` 工作流先验证开局、推广、租赁、签约、贷款、微调和驱逐，再用单线程 Compatibility 模板导出 `compute-yard-web`。要生成公开试玩地址，在仓库的 **Settings → Pages** 中选择 **GitHub Actions**，然后运行默认分支的工作流。Pages 的部署任务会返回网站地址。也可以把导出目录的内容打包成 ZIP 上传到 itch.io，保留根目录的 `index.html`。
+
+## 美术
+
+[家中机房](assets/home.webp)、[托管机房](assets/datacenter.webp)、[通用服务器](assets/server.png)和三张独立的计算卡插画由内置 ImageGen 生成。计算卡素材分别为 [A100 80GB](assets/gpu_a100.png)、[H100](assets/gpu_h100.png)和 [MI300](assets/gpu_mi300.png)。字体为 Noto Sans CJK SC 的子集，见[字体许可](assets/OFL.txt)。
+
+<details>
+<summary>美术生成提示词</summary>
+
+**机房背景**
+
+> Use case stylized-concept. Create a wide landscape raster hero illustration for the central live equipment viewport of a management game about running a small AI data center. Premium editorial isometric 3D illustration with a precise architectural perspective. A tidy row of four charcoal industrial server racks in a straight data-center aisle, close/mid-distance view with each rack face visible, placed through the middle and right of the scene. Near-black graphite environment, restrained cool lilac monitor lights, and luminous copper-orange status LEDs. Thin cable conduits cross the ceiling, realistic brushed steel, gentle atmospheric backlight. Dark, clearly readable forms with rich charcoal midtones, no blue neon cyberpunk look. Bottom and left edges recede naturally into dark even lighting. Full-bleed composition, wide 2:1 framing, no words, typography, labels, people, logos or HUD.
+
+**服务器模块**
+
+> Use case product-mockup. Isolated low-profile 2U rackmount GPU server chassis asset for an industrial data center management game, horizontal rectangular black graphite and brushed metal faceplate, straight-on front with just a hint of top edge visible, fine rack ears, three fan grilles, subtle warm copper-orange status LEDs on the right. Premium detailed hard-surface illustration, centered across the image with generous transparent padding. One object only on true transparent alpha, no cast backdrop or environment, no text, logo or labels. Readable silhouette when scaled to a small game inventory thumbnail.
+
+**计算卡设备插画**
+
+> Use case product-mockup. One isolated accelerator. Original illustrative gaming asset for a hardware management sim. Three-quarter product-render view photographed in soft industrial studio light, neutral cool charcoal, a few muted copper-orange accents. Center object with padding, device silhouette immediately readable at 64 px, realistic mechanical materials. Actual transparent alpha background. No floor, drop shadow, surrounding objects, text, watermark, brands or logos.
+
+- A100 80GB 提示包含石墨色被动散热器、狭长通风口和金色 PCIe 接口。
+- H100 提示包含银灰色外壳、纵向散热筋和铜色散热片。
+- MI300 提示包含正方形深色 OAM 电路板、铜银色散热片和深色 HBM 封装。
+
+**家中机房**
+
+> A wide 2:1 banner illustration for the starting home-office location in a GPU rental management game. Original premium editorial render with charcoal metal, restrained copper-orange indicator lighting, and a small apartment spare room at night. A short black rack on the right, cables routed to a power strip, a desk on the left, and warm city windows outside. Dark left edge, mid-distance three-quarter view, no people, branding, lettering or interface.
+
+</details>
