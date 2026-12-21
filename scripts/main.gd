@@ -3,7 +3,6 @@ extends Control
 const Business = preload("res://scripts/business.gd")
 const YardView = preload("res://scripts/yard_view.gd")
 
-const PAPER := Color("#e5e7cf")
 const WHITE := Color("#fff6dc")
 const INK := Color("#273d35")
 const MUTED := Color("#526359")
@@ -24,7 +23,6 @@ const SLOT_COLORS := [BLUE, ORANGE, VIOLET]
 const NAV := Color("#29463c")
 const NAV_INK := Color("#f9efce")
 const NAV_HOVER := Color("#466757")
-const EDGE := Color("#758474")
 
 var game := Business.new()
 var selected: Dictionary = {}
@@ -32,10 +30,7 @@ var message := ""
 var message_is_error := false
 var screen: VBoxContainer
 var modal: ColorRect
-var order_scroll: ScrollContainer
 var yard_view: YardView
-var rack_details: VBoxContainer
-var rack_buttons: Array[Button] = []
 var focused_slot := 0
 var normal_font: Font
 var strong_font: Font
@@ -62,140 +57,163 @@ func render() -> void:
 	screen = column(0)
 	add_child(screen)
 	screen.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	add_header()
-	var body_background := panel(PAPER, Color.TRANSPARENT, 0)
-	body_background.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	screen.add_child(body_background)
-	var inset := margin(24, 12, 24, 10)
-	body_background.add_child(inset)
-	var body := column(11)
-	inset.add_child(body)
-	add_intro(body)
-	add_stats(body)
-	var workspace := row(12)
-	workspace.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	body.add_child(workspace)
-	add_orders(workspace)
-	add_hardware(workspace)
-	add_settlement(workspace)
-	add_footer(body)
+
+	var scene := Control.new()
+	scene.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	screen.add_child(scene)
+	yard_view = YardView.new()
+	scene.add_child(yard_view)
+	yard_view.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	yard_view.rack_selected.connect(select_cabinet)
+	yard_view.show_site(game, selected)
+	yard_view.focus_device(focused_slot)
+
+	var overlay := margin(20, 16, 20, 14)
+	scene.add_child(overlay)
+	overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	var overlay_column := column(0)
+	overlay.add_child(overlay_column)
+	add_hud(overlay_column)
+	overlay_column.add_child(spacer(true))
+	add_scene_notice(overlay_column)
+	ignore_mouse(overlay)
+
+	add_toolbar()
 
 
-func add_header() -> void:
-	var header := panel(NAV, Color.TRANSPARENT, 0)
-	header.custom_minimum_size.y = 60
-	screen.add_child(header)
-	var spacing := margin(24, 0, 24, 0)
-	header.add_child(spacing)
-	var content := row(10)
-	content.alignment = BoxContainer.ALIGNMENT_CENTER
-	spacing.add_child(content)
+func add_hud(overlay: VBoxContainer) -> void:
+	var top := row(12)
+	overlay.add_child(top)
+	var location := hud_panel(top)
+	location.add_child(glyph("brand", NAV, Color("#f6d48a"), 42))
+	var place := column(1)
+	location.add_child(place)
+	place.add_child(words("算力工场", 23, INK, true))
+	var caption: String = game.venue().name
+	if game.location == Business.Site.HOME:
+		caption += " · %d dBA" % game.utilities().noise
+	else:
+		caption += " · " + power_text(float(game.venue().power_mw))
+	place.add_child(words(caption, 12, MUTED))
 
-	var logo := glyph("brand", NAV, Color("#f6d48a"), 34)
-	content.add_child(logo)
-	var brand := words("算力工场", 22, NAV_INK, true)
-	brand.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	content.add_child(brand)
-	var divider := ColorRect.new()
-	divider.color = NAV_HOVER
-	divider.custom_minimum_size = Vector2(1, 19)
-	divider.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	var divider_space := margin(9, 0, 8, 0)
-	divider_space.add_child(divider)
-	content.add_child(divider_space)
-	content.add_child(words("COMPUTE YARD", 12, Color("#b9d2ae"), true))
-	content.add_child(spacer())
-	var acquisition := action("获客策略", "nav")
-	acquisition.disabled = game.finished
-	acquisition.pressed.connect(show_acquisition)
-	content.add_child(acquisition)
-	for item in [["运维团队", show_team], ["场地协议", show_locations], ["银行贷款", show_bank], ["玩法说明", show_help]]:
-		var button := action(item[0], "nav")
-		button.disabled = game.finished and item[0] != "玩法说明"
-		button.pressed.connect(item[1])
-		content.add_child(button)
-	var reset := action("重新开始", "nav")
-	reset.custom_minimum_size.x = 104
-	reset.pressed.connect(show_reset)
-	content.add_child(reset)
-
-
-func add_intro(body: VBoxContainer) -> void:
-	var intro := row(14)
-	body.add_child(intro)
-	intro.add_child(words("运营总览", 26, INK, true))
-	intro.add_child(spacer())
-	var timeline := column(7)
-	timeline.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	intro.add_child(timeline)
-	var timeline_heading := row(15)
-	timeline.add_child(timeline_heading)
-	timeline_heading.add_child(words("经营周期", 12, MUTED))
-	timeline_heading.add_child(spacer())
-	timeline_heading.add_child(words("第 %d / %d 天" % [game.day, Business.MAX_DAY], 14, INK, true))
-	var segments := row(4)
-	timeline.add_child(segments)
+	top.add_child(spacer())
+	var day_panel := hud_panel(top)
+	var day_meter := column(4)
+	day_panel.add_child(day_meter)
+	var day_label := words("第 %02d / %d 天" % [game.day, Business.MAX_DAY], 19, INK, true)
+	day_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	day_meter.add_child(day_label)
+	var segments := row(3)
+	day_meter.add_child(segments)
 	for day_number in range(1, Business.MAX_DAY + 1):
-		var color := BORDER
+		var tint := BORDER
 		if day_number < game.day or game.finished and day_number == game.day:
-			color = Color("#77916b")
+			tint = GREEN
 		elif day_number == game.day:
-			color = ORANGE
-		var block := panel(color, Color.TRANSPARENT, 3)
-		block.custom_minimum_size = Vector2(8, 7)
+			tint = ORANGE
+		var block := panel(tint, Color.TRANSPARENT, 1)
+		block.custom_minimum_size = Vector2(5, 5)
 		segments.add_child(block)
 
-
-func add_stats(body: VBoxContainer) -> void:
-	var stats := row(12)
-	body.add_child(stats)
-	add_stat(stats, "可用资金", money(game.cash), "净资产 %s · 贷款 %s" % [
-		money(game.net_worth()), money(game.debt)
-	], "cash", ORANGE, ORANGE_SOFT)
-	add_stat(stats, "知名度", "%d / 100" % game.awareness, "公众好感 %d · 今日客流 %d" % [
-		game.public_favor, game.daily_traffic()
-	], "trend", GREEN, GREEN_SOFT)
-	var forecast := game.forecast()
-	var venue_hint := "%s · %s / 天" % [power_text(float(game.venue().power_mw)), money(game.venue().rent)]
-	if game.location == Business.Site.OWNED:
-		venue_hint = "维护 %s / 天 · 自营吞吐 %d%%" % [money(game.venue().rent), roundi(game.throughput_factor() * 100)]
-	add_stat(stats, "当前场地", game.venue().name, venue_hint, "rack", VIOLET, VIOLET_SOFT)
-	if game.location == 0:
-		var danger := game.neighbors + int(forecast.goodwill) <= Business.EVICTION_THRESHOLD
-		add_stat(stats, "邻里好感", "%d / 100" % game.neighbors, "%d dBA · 今日 %+d" % [
-			forecast.noise, forecast.goodwill
-		], "contract", BLUE, BLUE_SOFT, ORANGE if danger else INK)
-	else:
-		add_stat(stats, "合同交付", "%02d" % game.delivered, "已完成 %d 个微调项目" % game.trained, "contract", BLUE, BLUE_SOFT)
+	top.add_child(spacer())
+	var cash_panel := hud_panel(top)
+	cash_panel.add_child(glyph("cash", GREEN, GREEN_SOFT, 42))
+	var cash := column(1)
+	cash.custom_minimum_size.x = 155
+	cash_panel.add_child(cash)
+	cash.add_child(words(money(game.cash), 23, INK, true))
+	cash.add_child(words("机柜 %d / %d · %d 台在线" % [game.racks.size(), game.rack_limit(), game.active_slots()], 12, MUTED))
 
 
-func add_stat(parent: HBoxContainer, title: String, value: String, hint: String, icon: String, tint: Color, pale: Color, value_color := INK) -> void:
-	var surface := panel(WHITE, EDGE, 4)
-	surface.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	surface.custom_minimum_size.y = 76
+func hud_panel(parent: HBoxContainer) -> HBoxContainer:
+	var surface := panel(WHITE, Color("#817d5c"), 4)
+	var skin := surface_style(WHITE, Color("#817d5c"), 4)
+	skin.shadow_color = Color("#34463899")
+	skin.shadow_size = 3
+	skin.shadow_offset = Vector2(0, 3)
+	surface.add_theme_stylebox_override("panel", skin)
+	surface.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
 	parent.add_child(surface)
-	var spacing := margin(12, 6, 12, 7)
-	surface.add_child(spacing)
-	var contents := row(12)
-	spacing.add_child(contents)
-	contents.add_child(glyph(icon, tint, pale, 37))
-	var text_stack := column(1)
-	text_stack.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	text_stack.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	contents.add_child(text_stack)
-	text_stack.add_child(words(title, 12, MUTED))
-	text_stack.add_child(words(value, 24, value_color, true))
-	text_stack.add_child(words(hint, 11, MUTED))
+	var inset := margin(9, 7, 12, 7)
+	surface.add_child(inset)
+	var contents := row(9)
+	inset.add_child(contents)
+	return contents
 
 
-func add_orders(workspace: HBoxContainer) -> void:
-	var content := workspace_panel(workspace, 275)
+func add_scene_notice(overlay: VBoxContainer) -> void:
+	var text := message
+	var ink := ORANGE if message_is_error else INK
+	if not game.finished:
+		var forecast := game.forecast()
+		if game.day == Business.MAX_DAY and game.cash + int(game.monthly_bill().net) + int(forecast.net) <= 0:
+			text = "按当前计划月末结算后现金不足。"
+			ink = ORANGE
+		elif game.location == Business.Site.HOME and game.neighbors + int(forecast.goodwill) <= Business.EVICTION_THRESHOLD:
+			text = "今天运营结束后将触发驱逐。请减轻噪音或搬入机房。"
+			ink = ORANGE
+		elif text.is_empty() and game.racks.is_empty():
+			text = "点地面的 + 或底栏的机柜，购买第一台机柜"
+		elif text.is_empty() and game.auto_dispatch and game.crew_orders_left() > 0:
+			text = "运维将在今天结束前补派最多 %d 单" % game.crew_orders_left()
+	if text.is_empty():
+		return
+	var notice := panel(WHITE, Color("#817d5c"), 4)
+	notice.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	overlay.add_child(notice)
+	var inset := margin(15, 7, 15, 7)
+	notice.add_child(inset)
+	inset.add_child(words(text, 14, ink, true))
+
+
+func add_toolbar() -> void:
+	var bar := panel(NAV, NAV_HOVER, 0)
+	screen.add_child(bar)
+	var inset := margin(20, 10, 20, 12)
+	bar.add_child(inset)
+	var buttons := row(9)
+	inset.add_child(buttons)
+	var orders := str(game.orders().size())
+	add_toolbar_button(buttons, "订单 %s" % orders, "mail", show_orders, game.finished)
+	add_toolbar_button(buttons, "机柜", "rack", show_rack_shop, game.finished)
+	add_toolbar_button(buttons, "设备", "device", show_devices)
+	add_toolbar_button(buttons, "获客", "trend", show_acquisition, game.finished)
+	add_toolbar_button(buttons, "场地", "site", show_locations, game.finished)
+	add_toolbar_button(buttons, "账本", "contract", show_ledger)
+	add_toolbar_button(buttons, "菜单", "menu", show_menu)
+	var next_label := "结束第 %d 天  →" % game.day
+	if game.day == Business.MAX_DAY:
+		next_label = "月末结算  →"
+	var advance := action("查看本轮结果  →" if game.finished else next_label, "advance")
+	advance.custom_minimum_size = Vector2(212, 58)
+	advance.add_theme_font_size_override("font_size", 18)
+	advance.pressed.connect(show_results if game.finished else close_day)
+	buttons.add_child(advance)
+
+
+func add_toolbar_button(parent: HBoxContainer, title: String, symbol: String, callback: Callable, disabled := false) -> void:
+	var button := action("", "nav")
+	button.custom_minimum_size.y = 58
+	button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	button.accessibility_name = title
+	button.disabled = disabled
+	button.pressed.connect(callback)
+	parent.add_child(button)
+	var contents := row(7)
+	contents.alignment = BoxContainer.ALIGNMENT_CENTER
+	button.add_child(contents)
+	contents.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	var ink := Color("#a4b6a7") if disabled else NAV_INK
+	contents.add_child(glyph(symbol, Color("#f4d690") if not disabled else ink, Color.TRANSPARENT, 35))
+	contents.add_child(words(title, 16, ink, true))
+	ignore_mouse(contents)
+
+
+func show_orders() -> void:
+	var content := open_dialog("订单市场", 492)
 	var available := game.orders()
-	var heading := section_heading("订单市场", count_chip("%d 个订单" % available.size()))
-	content.add_child(heading)
-	var scroll_position := order_scroll.scroll_vertical if is_instance_valid(order_scroll) else 0
-	order_scroll = ScrollContainer.new()
-	order_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	var order_scroll := ScrollContainer.new()
+	order_scroll.custom_minimum_size.y = 164 if available.is_empty() else mini(402, available.size() * 129)
 	order_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	content.add_child(order_scroll)
 	var offers := column(10)
@@ -218,7 +236,6 @@ func add_orders(workspace: HBoxContainer) -> void:
 		instructions.add_child(marketing)
 	for order in available:
 		add_order(offers, order)
-	order_scroll.set_deferred("scroll_vertical", scroll_position)
 	if not game.finished:
 		var hint := "交付 %d 单 · " % game.delivered
 		if not game.service_open(Business.Service.SINGLE):
@@ -277,110 +294,35 @@ func add_order(parent: VBoxContainer, order: Dictionary) -> void:
 	ignore_mouse(spacing)
 
 
-func add_hardware(workspace: HBoxContainer) -> void:
-	var content := workspace_panel(workspace, 0)
-	var indicators_line := row(8)
-	indicators_line.add_child(chip("机柜 %d / %d · %d 台在线" % [game.racks.size(), game.rack_limit(), game.active_slots()], GREEN, GREEN_SOFT))
-	if not game.finished:
-		var rack_market := action("购买机柜", "soft" if game.racks.is_empty() else "plain")
-		rack_market.pressed.connect(show_rack_shop)
-		indicators_line.add_child(rack_market)
-		var hardware_market := action("显卡市场", "plain")
-		hardware_market.pressed.connect(show_hardware_market)
-		indicators_line.add_child(hardware_market)
-	if game.location == 0 and not game.finished:
-		var quiet_button := action("静音已开" if game.quiet else "开启静音", "soft" if game.quiet else "plain")
-		quiet_button.tooltip_text = "降噪 8 dBA，吞吐和并发下降 25%。"
-		quiet_button.pressed.connect(toggle_quiet)
-		indicators_line.add_child(quiet_button)
-	elif game.location >= Business.Site.PARK and not game.finished:
-		var planner := action("机房招租" if game.location == Business.Site.OWNED else "园区扩张", "soft")
-		planner.pressed.connect(show_campus)
-		indicators_line.add_child(planner)
-	content.add_child(section_heading("机房现场", indicators_line))
-
-	var map_frame := panel(YardView.BACKDROP, EDGE, 0)
-	map_frame.custom_minimum_size.y = 320
-	map_frame.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	content.add_child(map_frame)
-	yard_view = YardView.new()
-	map_frame.add_child(yard_view)
-	yard_view.rack_selected.connect(select_cabinet)
-	yard_view.show_site(game, selected)
-	yard_view.focus_device(focused_slot)
-
-	var overlay := margin(12, 11, 12, 11)
-	map_frame.add_child(overlay)
-	var labels := column(3)
-	overlay.add_child(labels)
-	var caption: String = game.venue().name
-	if game.location == Business.Site.HOME:
-		caption += " · %d dBA" % game.utilities().noise
-	else:
-		caption += " · " + power_text(float(game.venue().power_mw))
-		if game.location >= Business.Site.FULL:
-			caption += " · 吞吐 %d%%" % roundi(game.throughput_factor() * 100)
-	labels.add_child(map_label(caption, NAV_INK, NAV))
-	labels.add_child(spacer(true))
-	var legend := row(5)
-	labels.add_child(legend)
-	legend.add_child(map_label("+ 可放机柜", Color("#564135"), Color("#e7d4be")))
-	legend.add_child(map_label("空机柜", MUTED, SOFT))
-	legend.add_child(map_label("设备空闲", Color("#244b3f"), Color("#b1edcc")))
-	legend.add_child(map_label("运行中", Color("#654520"), Color("#ffe293")))
-	if not selected.is_empty() and game.assigned_slot(selected.id) < 0:
-		legend.add_child(map_label("可派单", NAV_INK, Color("#428878")))
-	ignore_mouse(overlay)
-
-	var stations := row(5)
-	content.add_child(stations)
-	rack_buttons.clear()
+func show_devices() -> void:
+	var content := open_dialog("设备", 650)
+	if game.active_slots() == 0:
+		content.add_child(paragraph("租用或购买显卡后，可以在这里管理设备。"))
 	for slot in range(Business.HARDWARE.size()):
-		var active := game.device_active(slot)
-		var busy := not game.jobs[slot].is_empty()
-		var status := "运行中" if busy else "空闲" if active else "待租用" if int(Business.HARDWARE[slot].rent) > 0 else "限购买"
-		var button := action(Business.HARDWARE[slot].name, "default")
-		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		button.custom_minimum_size.y = 36
-		button.toggle_mode = true
-		button.set_pressed_no_signal(slot == focused_slot)
-		button.tooltip_text = status
-		button.accessibility_name = "%s · %s" % [Business.HARDWARE[slot].name, status]
-		tint_rack_button(button, active, busy)
-		button.pressed.connect(focus_rack.bind(slot))
-		stations.add_child(button)
-		rack_buttons.append(button)
-	rack_details = column(0)
-	content.add_child(rack_details)
-	add_hardware_row(rack_details, focused_slot)
+		if game.device_active(slot):
+			add_hardware_row(content, slot)
+	if not game.finished:
+		var market := action("显卡市场", "primary")
+		market.pressed.connect(show_hardware_market)
+		content.add_child(market)
 
 
-func map_label(label: String, ink: Color, background: Color) -> PanelContainer:
-	var tag := chip(label, ink, background)
-	tag.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
-	return tag
-
-
-func tint_rack_button(button: Button, active: bool, busy: bool) -> void:
-	var color := Color("#ead7a3") if busy else GREEN_SOFT if active else SOFT
-	button.add_theme_stylebox_override("normal", surface_style(color, EDGE, 4))
-	button.add_theme_stylebox_override("pressed", surface_style(Color("#f9e4a6"), ORANGE, 4))
-
-
-func focus_rack(slot: int) -> void:
+func show_device(slot: int) -> void:
 	focused_slot = slot
 	yard_view.focus_device(slot)
-	for index in range(rack_buttons.size()):
-		rack_buttons[index].set_pressed_no_signal(index == slot)
-	for detail in rack_details.get_children():
-		rack_details.remove_child(detail)
-		detail.queue_free()
-	add_hardware_row(rack_details, slot)
+	var content := open_dialog("机柜设备", 650)
+	add_hardware_row(content, slot)
+	if not selected.is_empty():
+		var issue := game.assignment_issue(slot, selected)
+		if issue.is_empty():
+			content.add_child(paragraph("待派订单 · %s" % selected.title))
+		elif game.assigned_slot(selected.id) < 0:
+			content.add_child(paragraph(issue, 12, ORANGE))
 
 
 func select_cabinet(rack: int) -> void:
 	if rack < game.racks.size() and game.racks[rack] >= 0:
-		focus_rack(game.racks[rack])
+		show_device(game.racks[rack])
 	elif not game.finished:
 		if rack >= game.racks.size():
 			show_rack_shop()
@@ -506,85 +448,51 @@ func add_hardware_row(parent: VBoxContainer, slot: int) -> void:
 			details.add_child(cancel)
 
 
-func add_settlement(workspace: HBoxContainer) -> void:
-	var content := workspace_panel(workspace, 287)
-	var reports := action("账单记录", "plain")
-	reports.pressed.connect(show_history)
-	content.add_child(section_heading("调度账本", reports))
-	var info := panel(SOFT, BORDER, 9)
-	info.custom_minimum_size.y = 90
-	content.add_child(info)
-	var inset := margin(11, 9, 11, 9)
-	info.add_child(inset)
-	var detail := column(4)
-	inset.add_child(detail)
-	if selected.is_empty():
-		detail.add_child(words("待选择订单", 14, INK, true))
-		detail.add_child(paragraph("先选订单，再选择机架派单。", 12))
-	else:
-		var type := int(selected.type)
-		detail.add_child(words(selected.title, 14, INK, true))
-		var rule := "单日吞吐至少 %d，质量至少 %d。" % [selected.work, selected.requirement]
-		if selected.get("trial", false):
-			rule = "用一台显卡完成一天的试用，提升知名度和公众好感，不计入付费交付。"
-		elif type == 2:
-			rule = "基于 %s 微调，需额外 %d GB 显存，可跨天完成。" % [
-				Business.MODELS[selected.requirement].name, Business.TRAINING_VRAM
-			]
-		elif type == 1:
-			rule = "单日吞吐至少 %d，质量至少 %d，峰值并发至少 %d。" % [
-				selected.work, selected.requirement, selected.parallel
-			]
-		elif type == Business.Service.RENTAL:
-			rule = "客户独占设备一天，最低裸卡吞吐 %d。" % selected.work
-		detail.add_child(paragraph(rule, 12))
-		var slot := game.assigned_slot(selected.id)
-		if slot >= 0:
-			detail.add_child(words("已分配给 %s" % Business.HARDWARE[slot].name, 11, GREEN, true))
-	var forecast := game.forecast()
+func show_ledger() -> void:
+	var content := open_dialog("账本", 490)
 	var bill := game.monthly_bill()
-	content.add_child(words("月末账单" if game.finished else "今日预估", 13, INK, true))
-	var ledger := column(4)
-	content.add_child(ledger)
-	add_bill_rows(ledger, bill if game.finished else forecast)
+	content.add_child(words("月末账单" if game.finished else "今日预估", 15, INK, true))
+	add_bill_rows(content, bill if game.finished else game.forecast())
 	if game.finished:
-		content.add_child(words("已统一结算" if game.month_closed else "经营提前结束 · 账单未结算", 11, MUTED))
+		content.add_child(words("已统一结算" if game.month_closed else "经营提前结束 · 账单未结算", 12, MUTED))
 	else:
-		ledger_pair(content, "本月已累计净额", signed_money(bill.net), delta_color(bill.net))
-		content.add_child(words("第 %d 天结束后统一收付" % Business.MAX_DAY, 11, MUTED))
-	content.add_child(spacer(true))
-	var status := ""
-	var status_color := MUTED
-	if not game.finished and game.day == Business.MAX_DAY and game.cash + int(bill.net) + int(forecast.net) <= 0:
-		status = "按当前计划月末结算后现金不足。可增加收入或筹措资金。"
-		status_color = ORANGE
-	elif not message.is_empty():
-		status = message
-		status_color = ORANGE if message_is_error else GREEN
-	elif game.finished:
-		status = "目标已达成。" if game.won() else "本轮经营结束。"
-	elif game.location == 0 and game.neighbors + int(forecast.goodwill) <= Business.EVICTION_THRESHOLD:
-		status = "今天运营结束后将触发驱逐。请减轻噪音或搬入机房。"
-		status_color = ORANGE
-	elif game.location == 0 and int(forecast.goodwill) < 0:
-		status = "预计邻里好感降低 %d 点。%d 点及以下会被要求搬离。" % [
-			-int(forecast.goodwill), Business.EVICTION_THRESHOLD
-		]
-		status_color = ORANGE
-	elif game.auto_dispatch and game.crew_orders_left() > 0:
-		status = "运维将在今天结束前补派最多 %d 单。" % game.crew_orders_left()
+		ledger_pair(content, "本月已累计净额", signed_money(bill.net), delta_color(bill.net), true)
+		content.add_child(words("第 %d 天结束后统一收付" % Business.MAX_DAY, 12, MUTED))
+	var history := action("账单记录", "default")
+	history.pressed.connect(show_history)
+	content.add_child(history)
+
+
+func show_menu() -> void:
+	var content := open_dialog("菜单", 468)
+	ledger_pair(content, "净资产", money(game.net_worth()), INK)
+	ledger_pair(content, "知名度 · 公众好感", "%d · %d" % [game.awareness, game.public_favor], INK)
+	if game.location == Business.Site.HOME:
+		ledger_pair(content, "邻里好感", "%d / 100" % game.neighbors, INK)
 	else:
-		status = "空闲设备可在配置中退租。"
-	var notice := paragraph(status, 11, status_color)
-	notice.custom_minimum_size.y = 37
-	content.add_child(notice)
-	var next_label := "结束第 %d 天  →" % game.day
-	if game.day == Business.MAX_DAY:
-		next_label = "月末结算  →"
-	var button := action("查看本轮结果  →" if game.finished else next_label, "primary")
-	button.custom_minimum_size.y = 45
-	button.pressed.connect(show_results if game.finished else close_day)
-	content.add_child(button)
+		ledger_pair(content, "合同交付", str(game.delivered), INK)
+	if not game.finished:
+		if game.location == Business.Site.HOME:
+			var quiet := action("关闭静音" if game.quiet else "开启静音", "default")
+			quiet.tooltip_text = "降噪 8 dBA，吞吐和并发下降 25%。"
+			quiet.pressed.connect(toggle_quiet)
+			content.add_child(quiet)
+		elif game.location >= Business.Site.PARK:
+			var expansion := action("机房招租" if game.location == Business.Site.OWNED else "园区扩张", "default")
+			expansion.pressed.connect(show_campus)
+			content.add_child(expansion)
+		var team := action("运维团队", "default")
+		team.pressed.connect(show_team)
+		content.add_child(team)
+		var bank := action("银行贷款", "default")
+		bank.pressed.connect(show_bank)
+		content.add_child(bank)
+	var help := action("玩法说明", "default")
+	help.pressed.connect(show_help)
+	content.add_child(help)
+	var reset := action("重新开始", "soft")
+	reset.pressed.connect(show_reset)
+	content.add_child(reset)
 
 
 func add_bill_rows(ledger: VBoxContainer, bill: Dictionary) -> void:
@@ -609,56 +517,42 @@ func add_bill_rows(ledger: VBoxContainer, bill: Dictionary) -> void:
 	ledger_pair(ledger, "净额", signed_money(bill.net), delta_color(bill.net), true)
 
 
-func add_footer(body: VBoxContainer) -> void:
-	var footer := row(8)
-	body.add_child(footer)
-	footer.add_child(words("模拟市场 · 金额与性能均为游戏数值", 11, MUTED))
-	footer.add_child(spacer())
-	var survived_days := game.history.size() - (1 if game.end_reason == "insolvent" or game.end_reason == "evicted" else 0)
-	footer.add_child(words("已撑过 %d / %d 天" % [survived_days, Business.MAX_DAY], 11, MUTED))
-	var meter := ProgressBar.new()
-	meter.show_percentage = false
-	meter.custom_minimum_size = Vector2(96, 5)
-	meter.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	meter.max_value = Business.MAX_DAY
-	meter.value = survived_days
-	meter.add_theme_stylebox_override("background", surface_style(BORDER, Color.TRANSPARENT, 3))
-	meter.add_theme_stylebox_override("fill", surface_style(ORANGE, Color.TRANSPARENT, 3))
-	footer.add_child(meter)
-	var percent := roundi(100.0 * survived_days / Business.MAX_DAY)
-	footer.add_child(words("%d%%" % percent, 11, ORANGE, true))
-
-
 func pick_order(order: Dictionary) -> void:
+	close_dialog()
 	selected = order
 	var slot := game.assigned_slot(order.id)
 	if slot < 0:
-		message = ""
-		message_is_error = false
+		message = "已选 %s · 点机柜派单" % order.title
 	else:
 		focused_slot = slot
 		message = "订单已派给 %s。" % Business.HARDWARE[slot].name
-		message_is_error = false
+	message_is_error = false
 	render()
 
 
 func lease_hardware(slot: int) -> void:
 	var issue := game.lease(slot)
+	close_dialog()
+	if issue.is_empty():
+		focused_slot = slot
 	update_status(issue, "已租用 %s，可以派发租赁订单。" % Business.HARDWARE[slot].name)
 
 
 func toggle_quiet() -> void:
 	var enabled := not game.quiet
 	var issue := game.set_quiet(enabled)
+	close_dialog()
 	update_status(issue, "静音已开启，吞吐下降 25%。" if enabled else "静音已关闭，设备恢复全速。")
 
 
 func dispatch_order(slot: int) -> void:
 	var issue := game.assign(slot, selected)
+	close_dialog()
 	update_status(issue, "已派给 %s，今天结束时处理。" % Business.HARDWARE[slot].name)
 
 
 func cancel_order(slot: int) -> void:
+	close_dialog()
 	update_status(game.unassign(slot), "派单已取消，可以重新分配。")
 
 
@@ -777,7 +671,7 @@ func show_trade(slot: int) -> void:
 		if not game.leased[slot] and int(card.rent) > 0 and not game.finished:
 			var rental := action("先租用", "default")
 			rental.disabled = not rack_issue.is_empty()
-			rental.pressed.connect(lease_from_market.bind(slot))
+			rental.pressed.connect(lease_hardware.bind(slot))
 			content.add_child(rental)
 		if not game.finished and not game.leased[slot] and not rack_issue.is_empty():
 			if issue != rack_issue:
@@ -797,11 +691,6 @@ func apply_trade(slot: int, buying: bool) -> void:
 	close_dialog()
 	var verb := "已买入" if buying else "已出售"
 	update_status(issue, "%s %s · %s" % [verb, Business.HARDWARE[slot].name, money(price)])
-
-
-func lease_from_market(slot: int) -> void:
-	close_dialog()
-	lease_hardware(slot)
 
 
 func show_team() -> void:
@@ -1186,7 +1075,7 @@ func open_dialog(title: String, width: int) -> VBoxContainer:
 	var close_button := action("关闭", "plain")
 	close_button.pressed.connect(close_dialog)
 	heading.add_child(close_button)
-	close_button.call_deferred("grab_focus")
+	close_button.grab_focus()
 	content.add_child(horizontal_rule())
 	return content
 
@@ -1209,33 +1098,6 @@ func ledger_pair(parent: VBoxContainer, title: String, value: String, tint: Colo
 	line.add_child(words(title, 13, INK if strong else MUTED, strong))
 	line.add_child(spacer())
 	line.add_child(words(value, 18 if strong else 14, tint, true))
-
-
-func workspace_panel(parent: HBoxContainer, width: int) -> VBoxContainer:
-	var surface := panel(WHITE, EDGE, 4)
-	parent.add_child(surface)
-	if width == 0:
-		surface.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	else:
-		surface.custom_minimum_size.x = width
-	var spacing := margin(12, 11, 12, 11)
-	surface.add_child(spacing)
-	var content := column(8)
-	spacing.add_child(content)
-	return content
-
-
-func section_heading(title: String, right: Control) -> HBoxContainer:
-	var heading := row(5)
-	heading.custom_minimum_size.y = 30
-	heading.add_child(words(title, 19, INK, true))
-	heading.add_child(spacer())
-	heading.add_child(right)
-	return heading
-
-
-func count_chip(text: String) -> PanelContainer:
-	return chip(text, MUTED, SOFT)
 
 
 func chip(text: String, tint: Color, background: Color) -> PanelContainer:
@@ -1281,6 +1143,10 @@ func action(title: String, variant: String) -> Button:
 			border_color = ORANGE
 			hover_fill = Color("#873828")
 			ink = Color.WHITE
+		"advance":
+			fill = Color("#edc77e")
+			border_color = Color("#ffd98f")
+			hover_fill = Color("#ffe0a1")
 		"plain":
 			fill = Color.TRANSPARENT
 			border_color = Color.TRANSPARENT
@@ -1423,8 +1289,18 @@ func draw_glyph(target: Control, symbol: String, color: Color) -> void:
 			for y in [-6, 0, 6]:
 				target.draw_rect(Rect2(center + Vector2(-8, y - 2), Vector2(16, 4)), color, false, 1.2)
 				target.draw_circle(center + Vector2(5, y), 0.9, color)
-		"light":
-			target.draw_circle(center, 2.8, color, true, -1, true)
+		"device":
+			target.draw_rect(Rect2(center + Vector2(-11, -8), Vector2(22, 15)), color, false, 2)
+			for x in [-6, 5]:
+				target.draw_arc(center + Vector2(x, -1), 3, 0, TAU, 12, color, 1.5)
+			target.draw_rect(Rect2(center + Vector2(-8, 8), Vector2(16, 2)), color)
+		"site":
+			target.draw_polyline(PackedVector2Array([center + Vector2(-12, -1), center + Vector2(0, -11), center + Vector2(12, -1)]), color, 2)
+			target.draw_rect(Rect2(center + Vector2(-8, -2), Vector2(16, 11)), color, false, 2)
+			target.draw_rect(Rect2(center + Vector2(-2, 2), Vector2(4, 7)), color)
+		"menu":
+			for y in [-6, 0, 6]:
+				target.draw_rect(Rect2(center + Vector2(-8, y), Vector2(16, 2)), color)
 
 
 func money(amount: int) -> String:
