@@ -273,7 +273,7 @@ func add_order(parent: VBoxContainer, order: Dictionary) -> void:
 	details.add_child(metadata)
 	var criteria := "负载 %d  ·  质量 ≥ %d" % [order.work, order.requirement]
 	if trial:
-		criteria = "占用设备一天  ·  完成后提高知名度和公众好感"
+		criteria = "占用设备一天  ·  完成后积累口碑"
 	elif kind == 2:
 		criteria = "%s  ·  %d 单位" % [Business.MODELS[order.requirement].name, order.work]
 	elif kind == 1:
@@ -652,7 +652,7 @@ func show_acquisition() -> void:
 	content.add_child(words("知名度 %d → %d   ·   公众好感 %d → %d" % [
 		game.awareness, reputation.awareness, game.public_favor, reputation.favor
 	], 15, INK, true))
-	content.add_child(paragraph("结算预估 · 自然流量 %d · 投放压力 %d → %d。连续重投会消耗公众好感，暂停投放后压力逐日下降。" % [
+	content.add_child(paragraph("自然流量 %d · 投放压力 %d → %d\n连续重投消耗公众好感，暂停投放后压力逐日下降。" % [
 		game.organic_traffic(), game.ad_pressure, reputation.pressure
 	], 12, ORANGE if int(reputation.pressure) > 8 else MUTED))
 	content.add_child(words("广告投放 · 今日客流 %d" % game.daily_traffic(), 14, INK, true))
