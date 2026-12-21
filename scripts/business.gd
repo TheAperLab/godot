@@ -16,14 +16,24 @@ const FACILITY_BOOK_VALUE := 80_000
 const EVICTION_THRESHOLD := 20
 const CREDIT_LIMIT := 300_000
 const INTEREST_RATE := 0.006
+const CURRENT_MODEL := -2
 
 enum Service { SINGLE, MULTI, TRAINING, RENTAL }
 enum Site { HOME, SHARED, PARK, FULL, OWNED }
 
 const HARDWARE := [
-	{"name": "A100 80GB", "vram": 80, "speed": 20, "parallel": 12, "rent": 6_000, "idle_kw": 0.17, "load_kw": 0.42, "idle_db": 38, "load_db": 47},
-	{"name": "H100", "vram": 80, "speed": 34, "parallel": 27, "rent": 8_500, "idle_kw": 0.24, "load_kw": 0.64, "idle_db": 43, "load_db": 54},
-	{"name": "MI300", "vram": 192, "speed": 42, "parallel": 42, "rent": 12_000, "idle_kw": 0.33, "load_kw": 0.86, "idle_db": 49, "load_db": 61},
+	{"key": "a100", "name": "A100 80GB", "vram": 80, "speed": 20, "parallel": 12, "rent": 6_000, "price": 69_000, "maintenance": 500, "sale_site": Site.SHARED, "idle_kw": 0.17, "load_kw": 0.42, "idle_db": 38, "load_db": 47},
+	{"key": "h100", "name": "H100", "vram": 80, "speed": 34, "parallel": 27, "rent": 8_500, "price": 138_000, "maintenance": 950, "sale_site": Site.SHARED, "idle_kw": 0.24, "load_kw": 0.64, "idle_db": 43, "load_db": 54},
+	{"key": "mi300", "name": "MI300", "vram": 192, "speed": 42, "parallel": 42, "rent": 12_000, "price": 176_000, "maintenance": 1_250, "sale_site": Site.PARK, "idle_kw": 0.33, "load_kw": 0.86, "idle_db": 49, "load_db": 61},
+	{"key": "h800", "name": "H800", "vram": 80, "speed": 32, "parallel": 21, "rent": 0, "price": 108_000, "maintenance": 800, "sale_site": Site.SHARED, "idle_kw": 0.24, "load_kw": 0.60, "idle_db": 43, "load_db": 53},
+	{"key": "b200", "name": "B200", "vram": 192, "speed": 55, "parallel": 53, "rent": 0, "price": 248_000, "maintenance": 1_700, "sale_site": Site.PARK, "idle_kw": 0.39, "load_kw": 1.08, "idle_db": 51, "load_db": 63},
+	{"key": "b300", "name": "B300", "vram": 288, "speed": 68, "parallel": 69, "rent": 0, "price": 365_000, "maintenance": 2_400, "sale_site": Site.FULL, "idle_kw": 0.48, "load_kw": 1.38, "idle_db": 53, "load_db": 65},
+]
+
+const CREWS := [
+	{"name": "老板亲自调度", "hire": 0, "wage": 0, "limit": 0, "deals": 0, "training": false},
+	{"name": "运维工程师", "hire": 10_000, "wage": 3_500, "limit": 2, "deals": 3, "training": false},
+	{"name": "运维小组", "hire": 24_000, "wage": 7_500, "limit": 4, "deals": 9, "training": true},
 ]
 
 const MODELS := [
@@ -117,14 +127,29 @@ var neighbors := 100
 var quiet := false
 var finished := false
 var end_reason := ""
-var leased: Array[bool] = [false, false, false]
-var installed: Array[int] = [-1, -1, -1]
-var jobs: Array[Dictionary] = [{}, {}, {}]
+var leased: Array[bool] = []
+var owned: Array[bool] = []
+var bought_on: Array[int] = []
+var installed: Array[int] = []
+var jobs: Array[Dictionary] = []
 var history: Array[Dictionary] = []
+var crew := 0
+var crew_wages := 0
+var crew_dispatched := 0
+var auto_dispatch := false
+
+
+func _init() -> void:
+	for slot in range(HARDWARE.size()):
+		leased.append(false)
+		owned.append(false)
+		bought_on.append(0)
+		installed.append(-1)
+		jobs.append({})
 
 
 func net_worth() -> int:
-	return cash - debt + property_value()
+	return cash - debt + property_value() + equipment_value()
 
 
 func property_value() -> int:
@@ -361,7 +386,11 @@ func set_quiet(enabled: bool) -> String:
 
 
 func active_slots() -> int:
-	return leased.count(true)
+	return leased.count(true) + owned.count(true)
+
+
+func device_active(slot: int) -> bool:
+	return leased[slot] or owned[slot]
 
 
 func rent_total() -> int:
@@ -373,8 +402,10 @@ func rent_total() -> int:
 
 
 func lease(slot: int) -> String:
-	if leased[slot]:
-		return "这台设备已经租用。"
+	if finished or int(HARDWARE[slot].rent) == 0:
+		return "此设备当前只开放购买。"
+	if device_active(slot):
+		return "这台设备已在机架中。"
 	if int(forecast().costs) + int(HARDWARE[slot].rent) > cash:
 		return "现金不足以支付今天的租金和开支。"
 	leased[slot] = true
@@ -382,6 +413,8 @@ func lease(slot: int) -> String:
 
 
 func release(slot: int) -> String:
+	if not leased[slot]:
+		return "这台设备没有待退租的合同。"
 	if not jobs[slot].is_empty():
 		return "设备有已派发的任务，请先完成任务或取消派单。"
 	leased[slot] = false
@@ -389,11 +422,62 @@ func release(slot: int) -> String:
 	return ""
 
 
+func purchase_issue(slot: int) -> String:
+	var card: Dictionary = HARDWARE[slot]
+	if finished or owned[slot]:
+		return "这台设备当前无法买入。"
+	if location < int(card.sale_site):
+		return "迁入%s后可以采购。" % LOCATIONS[card.sale_site].name
+	if not jobs[slot].is_empty():
+		return "设备有已派发的任务，空闲时可以买断。"
+	var expenses := int(forecast().costs) + int(card.maintenance)
+	if leased[slot]:
+		expenses -= int(card.rent)
+	if cash < int(card.price) + expenses:
+		return "资金不足以买入并支付今天的开支。"
+	return ""
+
+
+func purchase(slot: int) -> String:
+	var issue := purchase_issue(slot)
+	if not issue.is_empty():
+		return issue
+	cash -= int(HARDWARE[slot].price)
+	leased[slot] = false
+	owned[slot] = true
+	bought_on[slot] = day
+	return ""
+
+
+func resale_value(slot: int) -> int:
+	if not owned[slot]:
+		return 0
+	return floori(int(HARDWARE[slot].price) * maxi(45, 76 - (day - bought_on[slot])) / 100.0)
+
+
+func equipment_value() -> int:
+	var value := 0
+	for slot in range(owned.size()):
+		value += resale_value(slot)
+	return value
+
+
+func sell(slot: int) -> String:
+	if finished or not owned[slot]:
+		return "只能出售自有设备。"
+	if not jobs[slot].is_empty():
+		return "请在任务交付后再卖出这台设备。"
+	cash += resale_value(slot)
+	owned[slot] = false
+	installed[slot] = -1
+	return ""
+
+
 func set_model(slot: int, model: int) -> String:
 	if not service_open(Service.SINGLE):
 		return "交付 2 单算力租赁后开放模型部署。"
-	if not leased[slot]:
-		return "请先租用这台设备。"
+	if not device_active(slot):
+		return "请先租用或购买这台设备。"
 	if not jobs[slot].is_empty():
 		return "任务进行期间锁定模型。"
 	if int(MODELS[model].vram) > int(HARDWARE[slot].vram):
@@ -402,21 +486,23 @@ func set_model(slot: int, model: int) -> String:
 	return ""
 
 
-func capacity(slot: int, service: int = Service.RENTAL, factor: float = -1.0) -> int:
-	if not leased[slot]:
+func capacity(slot: int, service: int = Service.RENTAL, factor: float = -1.0, selected_model: int = CURRENT_MODEL) -> int:
+	if not device_active(slot):
 		return 0
 	var multiplier := 5
 	if service != Service.RENTAL:
-		if installed[slot] < 0:
+		var model := installed[slot] if selected_model == CURRENT_MODEL else selected_model
+		if model < 0:
 			return 0
-		multiplier = int(MODELS[installed[slot]].speed)
+		multiplier = int(MODELS[model].speed)
 	return floori(int(HARDWARE[slot].speed) * multiplier * (throughput_factor() if factor < 0.0 else factor))
 
 
-func concurrency(slot: int) -> int:
-	if not leased[slot] or installed[slot] < 0:
+func concurrency(slot: int, selected_model: int = CURRENT_MODEL) -> int:
+	var model := installed[slot] if selected_model == CURRENT_MODEL else selected_model
+	if not device_active(slot) or model < 0:
 		return 0
-	var limit := float(HARDWARE[slot].parallel) / int(MODELS[installed[slot]].parallel_cost)
+	var limit := float(HARDWARE[slot].parallel) / int(MODELS[model].parallel_cost)
 	return floori(limit * throughput_factor())
 
 
@@ -427,22 +513,24 @@ func assigned_slot(order_id: String) -> int:
 	return -1
 
 
-func assignment_issue(slot: int, order: Dictionary) -> String:
+func assignment_issue(slot: int, order: Dictionary, selected_model: int = CURRENT_MODEL) -> String:
 	if order.is_empty():
 		return "请先从左侧选择一张订单。"
-	if not leased[slot]:
-		return "请先租用这台设备。"
+	if not device_active(slot):
+		return "请先租用或购买这台设备。"
 	if not jobs[slot].is_empty():
 		return "这台设备已经有任务。"
 	if assigned_slot(order.id) >= 0:
 		return "这张订单已经派发。"
 	var service := int(order.type)
-	var throughput := capacity(slot, service)
+	var model := installed[slot] if selected_model == CURRENT_MODEL else selected_model
 	if not service_open(service):
 		return "这项业务暂未开放。"
-	if service != Service.RENTAL and installed[slot] < 0:
+	if service != Service.RENTAL and model < 0:
 		return "请先在配置里部署模型。"
-	var model := installed[slot]
+	if service != Service.RENTAL and int(MODELS[model].vram) > int(HARDWARE[slot].vram):
+		return "这台设备的显存不足以部署该模型。"
+	var throughput := capacity(slot, service, -1.0, model)
 	if service == Service.TRAINING:
 		if model != int(order.requirement):
 			return "此单指定 %s，请在配卡时选择该模型。" % MODELS[order.requirement].name
@@ -455,15 +543,17 @@ func assignment_issue(slot: int, order: Dictionary) -> String:
 			return "当前模型的质量低于订单要求。"
 		if int(order.work) > throughput:
 			return "这台设备的日吞吐不足，请换更快的卡或调整配置。"
-		if int(order.parallel) > concurrency(slot):
+		if int(order.parallel) > concurrency(slot, model):
 			return "当前配置的峰值并发不足，请换卡或选用更轻量的模型。"
 	return ""
 
 
-func assign(slot: int, order: Dictionary) -> String:
-	var issue := assignment_issue(slot, order)
+func assign(slot: int, order: Dictionary, selected_model: int = CURRENT_MODEL) -> String:
+	var issue := assignment_issue(slot, order, selected_model)
 	if not issue.is_empty():
 		return issue
+	if int(order.type) != Service.RENTAL and selected_model != CURRENT_MODEL:
+		installed[slot] = selected_model
 	jobs[slot] = {"order": order, "remaining": order.work, "started": false}
 	return ""
 
@@ -475,11 +565,80 @@ func unassign(slot: int) -> String:
 	return ""
 
 
-func utilities() -> Dictionary:
+func set_crew(level: int) -> String:
+	if finished or level == crew:
+		return "当前无法变更这项雇佣。"
+	var replacement: Dictionary = CREWS[level]
+	if delivered < int(replacement.deals):
+		return "累计交付 %d 单后开放雇佣。" % replacement.deals
+	var wages := maxi(crew_wages, int(replacement.wage))
+	if level > 0 and cash < int(replacement.hire) + int(forecast().costs) - crew_wages + wages:
+		return "资金不足以支付入职费和今天的开支。"
+	cash -= int(replacement.hire)
+	crew = level
+	crew_wages = wages
+	auto_dispatch = level > 0
+	return ""
+
+
+func crew_orders_left() -> int:
+	return maxi(0, int(CREWS[crew].limit) - crew_dispatched)
+
+
+func dispatch_by_crew() -> int:
+	var sent := 0
+	if finished or crew == 0:
+		return sent
+	var offers := orders()
+	for attempt in range(crew_orders_left()):
+		var plan := next_crew_assignment(offers)
+		if plan.is_empty():
+			break
+		var issue := assign(int(plan.slot), plan.order, int(plan.model))
+		if not issue.is_empty():
+			break
+		sent += 1
+		crew_dispatched += 1
+	return sent
+
+
+func next_crew_assignment(offers: Array[Dictionary]) -> Dictionary:
+	var plan := {}
+	var best_daily := -1.0
+	var best_capacity := 0
+	var needs_cash := cash + int(forecast().net) <= 0
+	for slot in range(jobs.size()):
+		if not device_active(slot) or not jobs[slot].is_empty():
+			continue
+		if location == Site.HOME and neighbors + int(utilities(slot).goodwill) <= EVICTION_THRESHOLD:
+			continue
+		for order in offers:
+			var service := int(order.type)
+			if service == Service.TRAINING and not CREWS[crew].training:
+				continue
+			var rental := service == Service.RENTAL
+			for model_index in range(1 if rental else MODELS.size()):
+				var model := CURRENT_MODEL if rental else model_index
+				if not assignment_issue(slot, order, model).is_empty():
+					continue
+				var throughput := capacity(slot, service, -1.0, model)
+				var days := ceili(float(order.work) / throughput)
+				if needs_cash and (days > 1 or int(order.reward) == 0):
+					continue
+				var daily := 5_000.0 if order.get("trial", false) else float(order.reward) / days
+				if daily < best_daily or (is_equal_approx(daily, best_daily) and throughput >= best_capacity):
+					continue
+				plan = {"slot": slot, "order": order, "model": model}
+				best_daily = daily
+				best_capacity = throughput
+	return plan
+
+
+func utilities(assume_busy_slot: int = -1) -> Dictionary:
 	var kwh := 0.0
 	var sound := pow(10.0, 32.0 / 10.0)
 	for slot in range(leased.size()):
-		if not leased[slot]:
+		if not device_active(slot):
 			continue
 		var hardware: Dictionary = HARDWARE[slot]
 		var job := jobs[slot]
@@ -487,7 +646,7 @@ func utilities() -> Dictionary:
 		if not job.is_empty():
 			active_hours = 24.0 * minf(float(job.remaining) / capacity(slot, int(job.order.type)), 1.0)
 		kwh += float(hardware.idle_kw) * (24.0 - active_hours) + float(hardware.load_kw) * active_hours
-		var db := float(hardware.idle_db) if job.is_empty() else float(hardware.load_db)
+		var db := float(hardware.idle_db) if job.is_empty() and slot != assume_busy_slot else float(hardware.load_db)
 		sound += pow(10.0, (db - (8.0 if quiet else 0.0)) / 10.0)
 	kwh *= float(venue().scale) * (0.82 if quiet else 1.0)
 	kwh += int(tenant_contract().get("power_gw", 0)) * 300
@@ -507,7 +666,7 @@ func forecast() -> Dictionary:
 	var training := 0
 	var trials := 0
 	var facility_income := 0
-	var costs := {"hardware": 0, "energy": 0, "site": 0, "ads": 0, "boost": 0, "interest": 0, "overhead": 0}
+	var costs := {"hardware": 0, "energy": 0, "site": 0, "ads": 0, "boost": 0, "interest": 0, "overhead": 0, "maintenance": 0, "wages": 0}
 	var use := utilities()
 	if not finished:
 		facility_income = int(tenant_contract().get("daily", 0))
@@ -522,6 +681,10 @@ func forecast() -> Dictionary:
 					if int(job.order.type) == Service.TRAINING:
 						training += 1
 		costs.hardware = rent_total()
+		for slot in range(owned.size()):
+			if owned[slot]:
+				costs.maintenance += int(HARDWARE[slot].maintenance)
+		costs.wages = crew_wages
 		costs.energy = use.energy
 		costs.site = venue().rent
 		costs.ads = CAMPAIGNS[campaign].cost
@@ -537,6 +700,7 @@ func forecast() -> Dictionary:
 		"training": training, "hardware": costs.hardware, "energy": costs.energy,
 		"site": costs.site, "ads": costs.ads, "interest": costs.interest,
 		"boost": costs.boost, "overhead": costs.overhead, "marketing": marketing_forecast(trials),
+		"maintenance": costs.maintenance, "wages": costs.wages,
 		"noise": use.noise, "goodwill": use.goodwill, "kwh": use.kwh,
 	}
 
@@ -544,8 +708,11 @@ func forecast() -> Dictionary:
 func settle() -> Dictionary:
 	if finished:
 		return {}
+	if auto_dispatch:
+		dispatch_by_crew()
 	var report := forecast()
 	report["day"] = day
+	report["crew_orders"] = crew_dispatched
 	var results: Array[Dictionary] = []
 	for slot in range(jobs.size()):
 		var job := jobs[slot]
@@ -586,6 +753,8 @@ func settle() -> Dictionary:
 	finished = not end_reason.is_empty()
 	if not finished:
 		day += 1
+		crew_wages = int(CREWS[crew].wage)
+		crew_dispatched = 0
 		if construction_days > 0:
 			construction_days -= 1
 			if construction_days == 0:

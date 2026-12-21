@@ -76,6 +76,7 @@ func _initialize() -> void:
 	expect(eviction.settle().is_empty(), "A finished run cannot settle again")
 	verify_marketing()
 	verify_survival()
+	verify_staff_and_portfolio()
 	if failures == 0:
 		print("Business simulation smoke test passed.")
 	quit(1 if failures > 0 else 0)
@@ -186,6 +187,52 @@ func verify_survival() -> void:
 	zero.cash = Business.OPERATING_COST
 	zero.settle()
 	expect(zero.cash == 0 and not zero.won() and zero.end_reason == "insolvent", "Zero cash loses even on the last day")
+
+
+func verify_staff_and_portfolio() -> void:
+	var company := Business.new()
+	expect(not company.purchase(1).is_empty() and not company.set_crew(1).is_empty(), "Opening company has no GPU procurement or staff unlocked")
+	company.location = Business.Site.PARK
+	company.delivered = 10
+	company.day = 6
+	company.cash = 650_000
+	expect(company.lease(1).is_empty() and company.set_model(1, 1).is_empty(), "Prepare a rented H100")
+	var before_buy := company.cash
+	expect(company.purchase(1).is_empty() and company.cash == before_buy - int(Business.HARDWARE[1].price), "Buy out a leased H100")
+	expect(company.owned[1] and not company.leased[1] and company.installed[1] == 1, "Buyout keeps the model and ends the device rent")
+	expect(company.purchase_issue(3).is_empty() and company.purchase(4).is_empty(), "H800 and B200 become available at the appropriate site")
+	expect(company.forecast().hardware == 0 and company.forecast().maintenance == 2_650, "Purchased cards pay maintenance instead of rent")
+	expect(company.set_crew(1).is_empty() and company.auto_dispatch, "An engineer can be delegated dispatch")
+	var opening_quote := company.resale_value(1)
+	place(company, 1, 1)
+	expect(company.dispatch_by_crew() == 1 and company.jobs[1].order.id == company.orders()[1].id, "The engineer fills an idle card and preserves the manual assignment")
+	expect(int(company.jobs[4].order.type) == Business.Service.MULTI, "The engineer chooses a compatible model and excludes fine-tuning")
+	expect(not company.sell(1).is_empty(), "A live workload prevents selling its card")
+	expect(company.set_crew(0).is_empty() and company.forecast().wages == 3_500, "Dismissal cannot erase wages already owed for the day")
+	var junior_day := company.settle()
+	expect(junior_day.crew_orders == 1 and junior_day.wages == 3_500 and company.forecast().wages == 0, "Wages and delegated work appear in the report exactly once")
+	var resale := company.resale_value(1)
+	var before_sell := company.cash
+	expect(resale < opening_quote and company.sell(1).is_empty() and company.cash == before_sell + resale, "An idle H100 can be sold for its depreciated cash value")
+	expect(not company.device_active(1) and company.installed[1] == -1, "Selling removes the device and its deployment")
+	expect(company.set_crew(2).is_empty() and company.auto_dispatch, "The operations team can run automatically")
+	var senior_day := company.settle()
+	expect(senior_day.training == 1 and senior_day.crew_orders == 1 and company.installed[4] == 1, "The team deploys the promised base model and dispatches fine-tuning at settlement")
+	expect(senior_day.wages == 7_500 and company.crew_dispatched == 0, "Senior payroll and daily assignment capacity settle separately")
+
+	var fleet := Business.new()
+	fleet.location = Business.Site.PARK
+	fleet.delivered = Business.EXPANSION_DEALS
+	fleet.cash = 650_000
+	expect(not fleet.purchase(5).is_empty(), "B300 requires a full facility")
+	expect(fleet.sign_location(Business.Site.FULL).is_empty() and fleet.purchase(5).is_empty(), "A full facility opens the B300 market")
+	expect(fleet.active_slots() == 1 and fleet.equipment_value() == fleet.resale_value(5), "The portfolio contributes its resale value to net worth")
+
+	var noisy := Business.new()
+	noisy.neighbors = 21
+	noisy.delivered = 3
+	expect(noisy.lease(2).is_empty() and noisy.set_crew(1).is_empty(), "An engineer is available in a noisy home")
+	expect(noisy.dispatch_by_crew() == 0, "Auto-dispatch does not knowingly trigger home eviction")
 
 
 func place(game: Business, slot: int, offer: int) -> void:

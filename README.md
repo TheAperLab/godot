@@ -6,6 +6,8 @@
 - 累计交付两单开放模型部署。累计交付四单并签入机房后开放多人并发。只有签约供电容量 **超过 1 GW** 才开放模型微调。GW 表示游戏中的机房供电容量，设备处理速度另用吞吐单位计量。
 - 每台卡同时接一单。微调使用指定模型和额外显存，可以跨天，完成前会继续占用设备。
 - 每天另有 ¥7,000 固定运营费。家中免场租，仍收电费。有噪音投诉时邻里好感会下降，降到 20 或以下就会被要求搬离。静音可降噪，代价是降低吞吐与并发。邻里好感独立于公众好感。
+- 交付满 3 单后可雇运维工程师，每天能代派 2 单。满 9 单后可升级为每天代派 4 单的运维小组，并把微调项目交给他们。运维可以即时派单，也能在日结前自动选卡和部署模型。租买设备与资金决策仍由玩家控制。
+- 显卡市场包括 A100 80GB、H100、MI300、H800、B200 和 B300。前三款可租可买，新增型号随共享机房、园区和整机房解锁。自购后免设备租金、改付维护费，空闲时可以按折旧价卖出。设备现值计入净资产。
 - 搬进共享机房或签署园区协议要付签约费和每日场租。贷款按余额每天计息，净资产会扣除贷款本金。
 - 进入园区并累计交付 14 单后，可以长租整座 16 GW 机房，立即把设备吞吐和峰值并发提高到原来的 135%。另一条路线是单独预订 16 GW 电力接入，在原场地继续做生意。
 - 至少锁定 16 GW 容量才能自建。建设用时两天，投运后缴维护费，并把机房账面价值计入净资产。可以将 4、8 或 12 GW 租给客户，分别承诺两至四天。租金收入越高，自营业务可用的吞吐越少，出租分区的用电也计入账单。
@@ -24,11 +26,11 @@ python -m http.server 8000 --bind 127.0.0.1 --directory ./compute-yard-web
 
 ## GitHub Actions
 
-`Godot Web demo` 工作流先验证获客、公众好感、机房扩张和 30 天现金生存条件，再用单线程 Compatibility 模板导出 `compute-yard-web`。要生成公开试玩地址，在仓库的 **Settings → Pages** 中选择 **GitHub Actions**，然后运行默认分支的工作流。Pages 的部署任务会返回网站地址。也可以把导出目录的内容打包成 ZIP 上传到 itch.io，保留根目录的 `index.html`。
+`Godot Web demo` 工作流先验证获客、机房扩张、人员调度、显卡交易和 30 天现金生存条件，再用单线程 Compatibility 模板导出 `compute-yard-web`。要生成公开试玩地址，在仓库的 **Settings → Pages** 中选择 **GitHub Actions**，然后运行默认分支的工作流。Pages 的部署任务会返回网站地址。也可以把导出目录的内容打包成 ZIP 上传到 itch.io，保留根目录的 `index.html`。
 
 ## 美术
 
-[家中机房](assets/home.webp)、[托管机房](assets/datacenter.webp)、[通用服务器](assets/server.png)和三张独立的计算卡插画由内置 ImageGen 生成。计算卡素材分别为 [A100 80GB](assets/gpu_a100.png)、[H100](assets/gpu_h100.png)和 [MI300](assets/gpu_mi300.png)。字体为 Noto Sans CJK SC 的子集，见[字体许可](assets/OFL.txt)。
+[家中机房](assets/home.webp)、[托管机房](assets/datacenter.webp)、[通用服务器](assets/server.png)和独立的计算卡插画由内置 ImageGen 生成。计算卡素材为 [A100 80GB](assets/gpu_a100.png)、[H100](assets/gpu_h100.png)、[MI300](assets/gpu_mi300.png)、[H800](assets/gpu_h800.png)、[B200](assets/gpu_b200.png)和 [B300](assets/gpu_b300.png)。字体为 Noto Sans CJK SC 的子集，见[字体许可](assets/OFL.txt)。
 
 <details>
 <summary>美术生成提示词</summary>
@@ -48,6 +50,7 @@ python -m http.server 8000 --bind 127.0.0.1 --directory ./compute-yard-web
 - A100 80GB 提示包含石墨色被动散热器、狭长通风口和金色 PCIe 接口。
 - H100 提示包含银灰色外壳、纵向散热筋和铜色散热片。
 - MI300 提示包含正方形深色 OAM 电路板、铜银色散热片和深色 HBM 封装。
+- H800 使用带银色条纹的被动 PCIe 散热外壳。B200 使用双裸片和铜色切角的扁平 OAM 模块。B300 使用更方、更厚的 OAM 模组、双深色裸片和八块小型铜色内存。三张图都采用三分之四俯视、工业金属材质、少量铜橙高光和透明背景，画面只有硬件本体。
 
 **家中机房**
 

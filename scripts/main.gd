@@ -28,6 +28,7 @@ var message_is_error := false
 var screen: VBoxContainer
 var modal: ColorRect
 var order_scroll: ScrollContainer
+var hardware_scroll: ScrollContainer
 var normal_font: Font
 var strong_font: Font
 var hero_asset: Texture2D
@@ -53,8 +54,8 @@ func _ready() -> void:
 		home_asset = load("res://assets/home.webp")
 	if ResourceLoader.exists("res://assets/server.png"):
 		server_asset = load("res://assets/server.png")
-	for key in ["a100", "h100", "mi300"]:
-		var path := "res://assets/gpu_%s.png" % key
+	for card in Business.HARDWARE:
+		var path := "res://assets/gpu_%s.png" % card.key
 		var image: Texture2D = load(path) if ResourceLoader.exists(path) else server_asset
 		gpu_assets.append(image)
 	render()
@@ -114,7 +115,7 @@ func add_header() -> void:
 	acquisition.disabled = game.finished
 	acquisition.pressed.connect(show_acquisition)
 	content.add_child(acquisition)
-	for item in [["场地协议", show_locations], ["银行贷款", show_bank], ["玩法说明", show_help]]:
+	for item in [["运维团队", show_team], ["场地协议", show_locations], ["银行贷款", show_bank], ["玩法说明", show_help]]:
 		var button := action(item[0], "plain")
 		button.disabled = game.finished and item[0] != "玩法说明"
 		button.pressed.connect(item[1])
@@ -291,6 +292,10 @@ func add_hardware(workspace: HBoxContainer) -> void:
 	var content := workspace_panel(workspace, 0)
 	var indicators_line := row(8)
 	indicators_line.add_child(chip("%d 台在线" % game.active_slots(), GREEN, GREEN_SOFT))
+	if not game.finished:
+		var hardware_market := action("显卡市场", "plain")
+		hardware_market.pressed.connect(show_hardware_market)
+		indicators_line.add_child(hardware_market)
 	if game.location == 0 and not game.finished:
 		var quiet_button := action("静音已开" if game.quiet else "开启静音", "soft" if game.quiet else "plain")
 		quiet_button.tooltip_text = "降噪 8 dBA，吞吐和并发下降 25%。"
@@ -335,7 +340,7 @@ func add_hardware(workspace: HBoxContainer) -> void:
 	var indicators := row(10)
 	overlay_column.add_child(indicators)
 	for slot in range(Business.HARDWARE.size()):
-		var online := game.leased[slot]
+		var online := game.device_active(slot)
 		var lamp := panel(Color("#282729"), Color("#504a47"), 5)
 		indicators.add_child(lamp)
 		var padding := margin(6, 2, 7, 2)
@@ -344,18 +349,25 @@ func add_hardware(workspace: HBoxContainer) -> void:
 		padding.add_child(indicator)
 		indicator.add_child(glyph("light", Color("#f3955c") if online else Color("#828078"), Color.TRANSPARENT, 10))
 		indicator.add_child(words(Business.HARDWARE[slot].name, 10, Color("#f9e8dc") if online else Color("#ccc2b7")))
+	var scroll_position := hardware_scroll.scroll_vertical if is_instance_valid(hardware_scroll) else 0
+	hardware_scroll = ScrollContainer.new()
+	hardware_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	hardware_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	content.add_child(hardware_scroll)
 	var hardware := column(7)
-	content.add_child(hardware)
+	hardware.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	hardware_scroll.add_child(hardware)
 	for slot in range(Business.HARDWARE.size()):
 		add_hardware_row(hardware, slot)
+	hardware_scroll.set_deferred("scroll_vertical", scroll_position)
 
 
 func add_hardware_row(parent: VBoxContainer, slot: int) -> void:
 	var hardware: Dictionary = Business.HARDWARE[slot]
-	var online := game.leased[slot]
+	var online := game.device_active(slot)
 	var model := game.installed[slot]
 	var job := game.jobs[slot]
-	var stripe: Color = SLOT_COLORS[slot]
+	var stripe: Color = SLOT_COLORS[slot % SLOT_COLORS.size()]
 	var shell := panel(Color("#fbfaf6"), BORDER, 9)
 	shell.custom_minimum_size.y = 67
 	parent.add_child(shell)
@@ -382,7 +394,10 @@ func add_hardware_row(parent: VBoxContainer, slot: int) -> void:
 	identity.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	details.add_child(identity)
 	identity.add_child(words(hardware.name, 14, INK, true))
-	identity.add_child(words("%d GB · %s / 天" % [hardware.vram, money(hardware.rent)], 10, MUTED))
+	var contract := "%s / 天" % money(hardware.rent) if int(hardware.rent) > 0 else "购价 %s" % money(hardware.price)
+	if game.owned[slot]:
+		contract = "自有 · 维护 %s / 天" % money(hardware.maintenance)
+	identity.add_child(words("%d GB · %s" % [hardware.vram, contract], 10, MUTED))
 
 	var state := column(2)
 	state.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -416,13 +431,17 @@ func add_hardware_row(parent: VBoxContainer, slot: int) -> void:
 				text = "微调 %d%% · 剩 %d 天" % [roundi(100.0 * completed / total), days_left]
 			state.add_child(words(text + " · " + String(job.order.title), 10, MUTED))
 	else:
-		state.add_child(words("待租用 · 满载 %d dBA" % hardware.load_db, 11, MUTED))
+		var availability := "待租用" if int(hardware.rent) > 0 else "限购买"
+		if int(hardware.rent) == 0 and game.location < int(hardware.sale_site):
+			availability = "%s解锁" % Business.LOCATIONS[hardware.sale_site].name
+		state.add_child(words("%s · 满载 %d dBA" % [availability, hardware.load_db], 11, MUTED))
 	if game.finished:
 		return
 	if not online:
-		var lease_button := action("租用", "default")
+		var for_rent := int(hardware.rent) > 0
+		var lease_button := action("租用" if for_rent else "查看", "default")
 		lease_button.custom_minimum_size.x = 67
-		lease_button.pressed.connect(lease_hardware.bind(slot))
+		lease_button.pressed.connect(lease_hardware.bind(slot) if for_rent else show_trade.bind(slot))
 		details.add_child(lease_button)
 	else:
 		var setup := action("配置", "default")
@@ -485,7 +504,7 @@ func add_settlement(workspace: HBoxContainer) -> void:
 	if game.location == Business.Site.OWNED:
 		ledger_pair(ledger, "分区租金收入", money(forecast.facility_income), GREEN)
 	for line in [
-		["计算卡租金", forecast.hardware],
+		["显卡租金与维护" if int(forecast.maintenance) > 0 else "计算卡租金", int(forecast.hardware) + int(forecast.maintenance)],
 		["电费 · %d kWh" % forecast.kwh, forecast.energy],
 		["机房维护" if game.location == Business.Site.OWNED else "场地租金", forecast.site],
 		["广告投放", forecast.ads],
@@ -496,6 +515,8 @@ func add_settlement(workspace: HBoxContainer) -> void:
 		ledger_pair(ledger, line[0], signed_money(-expense), ORANGE if expense else MUTED)
 	if int(forecast.boost) > 0:
 		ledger_pair(ledger, "水军投放", signed_money(-int(forecast.boost)), ORANGE)
+	if int(forecast.wages) > 0:
+		ledger_pair(ledger, "运维薪资", signed_money(-int(forecast.wages)), ORANGE)
 	ledger.add_child(horizontal_rule())
 	ledger_pair(ledger, "预计净收益", signed_money(forecast.net), delta_color(forecast.net), true)
 	if not game.history.is_empty():
@@ -507,7 +528,7 @@ func add_settlement(workspace: HBoxContainer) -> void:
 	var status := ""
 	var status_color := MUTED
 	if not game.finished and game.cash + int(forecast.net) <= 0:
-		status = "按当前计划结算会耗尽现金，本轮将结束。"
+		status = "已派订单不足以覆盖开支。可先让运维派单，再核对预估。" if game.auto_dispatch else "按当前计划结算会耗尽现金，本轮将结束。"
 		status_color = ORANGE
 	elif not message.is_empty():
 		status = message
@@ -522,6 +543,8 @@ func add_settlement(workspace: HBoxContainer) -> void:
 			-int(forecast.goodwill), Business.EVICTION_THRESHOLD
 		]
 		status_color = ORANGE
+	elif game.auto_dispatch and game.crew_orders_left() > 0:
+		status = "运维将在日结前补派最多 %d 单。可以先到运维团队执行派单，核对账单。" % game.crew_orders_left()
 	else:
 		status = "租用设备每天计费，闲置设备可以在配置中退租。"
 	var notice := paragraph(status, 11, status_color)
@@ -598,6 +621,8 @@ func close_day() -> void:
 	message = "第 %d 天结算 · %d 单交付 · %s" % [report.day, report.completed, signed_money(report.net)]
 	if int(report.trials) > 0:
 		message += " · 试用完成"
+	if int(report.crew_orders) > 0:
+		message += " · 运维代派 %d 单" % report.crew_orders
 	if report.get("facility_opened", false):
 		message = "自建机房已投运。可签分区租约，也可保留全量自营吞吐。"
 		message_is_error = false
@@ -609,7 +634,8 @@ func close_day() -> void:
 func show_configuration(slot: int) -> void:
 	var hardware: Dictionary = Business.HARDWARE[slot]
 	var content := open_dialog("配置 " + String(hardware.name), 490)
-	content.add_child(paragraph("%d GB 显存，每天 %s。切换模型即时生效。" % [hardware.vram, money(hardware.rent)]))
+	var terms := "自有，每天维护 %s" % money(hardware.maintenance) if game.owned[slot] else "租用，每天 %s" % money(hardware.rent)
+	content.add_child(paragraph("%d GB 显存 · %s。切换模型即时生效。" % [hardware.vram, terms]))
 	var occupied := not game.jobs[slot].is_empty()
 	if occupied:
 		content.add_child(paragraph("设备有已派发的任务，完成任务或撤单后可修改配置。", 13, ORANGE))
@@ -628,10 +654,16 @@ func show_configuration(slot: int) -> void:
 		button.disabled = occupied or chosen or not fits or not game.service_open(Business.Service.SINGLE)
 		button.pressed.connect(apply_model.bind(slot, model_id))
 		content.add_child(button)
-	var release_button := action("退租设备", "plain")
-	release_button.disabled = occupied
-	release_button.pressed.connect(release_hardware.bind(slot))
-	content.add_child(release_button)
+	var actions := row(6)
+	content.add_child(actions)
+	if game.leased[slot]:
+		var release_button := action("退租设备", "plain")
+		release_button.disabled = occupied
+		release_button.pressed.connect(release_hardware.bind(slot))
+		actions.add_child(release_button)
+	var trade := action("设备交易", "default")
+	trade.pressed.connect(show_trade.bind(slot))
+	actions.add_child(trade)
 
 
 func apply_model(slot: int, model: int) -> void:
@@ -644,6 +676,122 @@ func release_hardware(slot: int) -> void:
 	var issue := game.release(slot)
 	close_dialog()
 	update_status(issue, "已退租 %s。" % Business.HARDWARE[slot].name)
+
+
+func show_hardware_market() -> void:
+	var content := open_dialog("显卡市场", 559)
+	content.add_child(paragraph("租用按日付费。自购一次性付款，每天付维护费，空闲时可以按折旧价卖出。"))
+	for slot in range(Business.HARDWARE.size()):
+		var card: Dictionary = Business.HARDWARE[slot]
+		var description := "购入 %s · %s解锁" % [money(card.price), Business.LOCATIONS[card.sale_site].name]
+		if game.owned[slot]:
+			description = "自有 · 当前卖价 %s" % money(game.resale_value(slot))
+		elif game.leased[slot]:
+			description = "租用中 · 买断 %s" % money(card.price)
+		var entry := dialog_choice(content, "%s   ·   %d GB   ·   %s" % [card.name, card.vram, description], game.owned[slot])
+		entry.pressed.connect(show_trade.bind(slot))
+
+
+func show_trade(slot: int) -> void:
+	var card: Dictionary = Business.HARDWARE[slot]
+	var content := open_dialog(String(card.name) + " · 设备交易", 483)
+	content.add_child(paragraph("%d GB 显存 · 基础裸卡吞吐 %d。所有价格和指标均为游戏数值。" % [card.vram, int(card.speed) * 5]))
+	ledger_pair(content, "购入价", money(card.price), INK)
+	ledger_pair(content, "自有维护费 / 天", money(card.maintenance), MUTED)
+	if game.owned[slot]:
+		var value := game.resale_value(slot)
+		ledger_pair(content, "折旧后卖价", money(value), GREEN, true)
+		var sell_button := action("出售设备 · 回收 %s" % money(value), "primary")
+		sell_button.disabled = game.finished or not game.jobs[slot].is_empty()
+		if not game.jobs[slot].is_empty():
+			content.add_child(paragraph("有任务的设备需要等待交付或撤单后才能卖出。", 12, ORANGE))
+		sell_button.pressed.connect(apply_trade.bind(slot, false))
+		content.add_child(sell_button)
+	else:
+		var issue := game.purchase_issue(slot)
+		if int(card.rent) > 0:
+			ledger_pair(content, "租金 / 天", money(card.rent), MUTED)
+		if not issue.is_empty():
+			content.add_child(paragraph(issue, 12, ORANGE))
+		var buy := action("买断设备" if game.leased[slot] else "购买设备", "primary")
+		buy.disabled = not issue.is_empty()
+		buy.pressed.connect(apply_trade.bind(slot, true))
+		content.add_child(buy)
+		if not game.leased[slot] and int(card.rent) > 0 and not game.finished:
+			var rental := action("先租用", "default")
+			rental.pressed.connect(lease_from_market.bind(slot))
+			content.add_child(rental)
+	var back := action("返回显卡市场", "plain")
+	back.pressed.connect(show_hardware_market)
+	content.add_child(back)
+
+
+func apply_trade(slot: int, buying: bool) -> void:
+	var price := int(Business.HARDWARE[slot].price) if buying else game.resale_value(slot)
+	var issue := game.purchase(slot) if buying else game.sell(slot)
+	close_dialog()
+	var verb := "已买入" if buying else "已出售"
+	update_status(issue, "%s %s · %s" % [verb, Business.HARDWARE[slot].name, money(price)])
+
+
+func lease_from_market(slot: int) -> void:
+	close_dialog()
+	lease_hardware(slot)
+
+
+func show_team() -> void:
+	var content := open_dialog("运维团队", 538)
+	content.add_child(paragraph("运维可以用已到位的显卡选模型、提交订单。自动派单在日结前执行，已有的人工派单会保留。"))
+	ledger_pair(content, "当前调度", Business.CREWS[game.crew].name, INK, true)
+	ledger_pair(content, "今天已代派 / 上限", "%d / %d" % [game.crew_dispatched, Business.CREWS[game.crew].limit], INK)
+	ledger_pair(content, "今日工资", money(game.crew_wages), MUTED)
+	for level in range(1, Business.CREWS.size()):
+		var team: Dictionary = Business.CREWS[level]
+		var scope := "含微调" if team.training else "租赁、调用与试用"
+		var choice := dialog_choice(content, "%s · 每天 %d 单 · %s\n入职 %s · 每天 %s · 累计交付 %d 单解锁" % [
+			team.name, team.limit, scope, money(team.hire), money(team.wage), team.deals
+		], game.crew == level)
+		choice.custom_minimum_size.y = 52
+		choice.disabled = game.finished or game.crew == level or game.delivered < int(team.deals)
+		choice.pressed.connect(apply_crew.bind(level))
+	if game.crew > 0 and not game.finished:
+		var controls := row(7)
+		content.add_child(controls)
+		var automatic := action("暂停自动派单" if game.auto_dispatch else "开启自动派单", "default")
+		automatic.pressed.connect(toggle_crew_automation)
+		controls.add_child(automatic)
+		var dispatch := action("先代派今天的单", "primary")
+		dispatch.disabled = game.crew_orders_left() == 0
+		dispatch.pressed.connect(dispatch_now)
+		controls.add_child(dispatch)
+		var dismiss := action("解雇", "plain")
+		dismiss.tooltip_text = "今天工资照付，从明天起停薪。"
+		dismiss.pressed.connect(apply_crew.bind(0))
+		controls.add_child(dismiss)
+
+
+func apply_crew(level: int) -> void:
+	var issue := game.set_crew(level)
+	close_dialog()
+	var hint := "你已接回调度，明日起停薪。" if level == 0 else "已雇佣 %s，自动派单已开启。" % Business.CREWS[level].name
+	update_status(issue, hint)
+	if issue.is_empty() and level > 0:
+		show_team()
+
+
+func toggle_crew_automation() -> void:
+	game.auto_dispatch = not game.auto_dispatch
+	close_dialog()
+	update_status("", "自动派单已开启。" if game.auto_dispatch else "自动派单已暂停。")
+
+
+func dispatch_now() -> void:
+	var count := game.dispatch_by_crew()
+	close_dialog()
+	if count > 0:
+		update_status("", "运维刚刚代派了 %d 单，可以在机架核对。" % count)
+	else:
+		update_status("当前没有符合条件的订单与空闲显卡。", "")
 
 
 func show_acquisition() -> void:
@@ -815,11 +963,13 @@ func apply_tenant(index: int) -> void:
 
 func show_bank() -> void:
 	var content := open_dialog("银行贷款", 504)
-	content.add_child(paragraph("每晚按未偿贷款计息，日利率 %.1f%%。净资产等于现金加自有机房账面价值，再扣除贷款本金。" % [Business.INTEREST_RATE * 100.0]))
+	content.add_child(paragraph("每晚按未偿贷款计息，日利率 %.1f%%。净资产计入机房价值和显卡卖价，再扣除贷款本金。" % [Business.INTEREST_RATE * 100.0]))
 	ledger_pair(content, "当前贷款", money(game.debt), INK, true)
 	ledger_pair(content, "剩余授信", money(Business.CREDIT_LIMIT - game.debt), GREEN)
 	if game.property_value() > 0:
 		ledger_pair(content, "自有机房账面价值", money(game.property_value()), INK)
+	if game.equipment_value() > 0:
+		ledger_pair(content, "自有显卡当前估值", money(game.equipment_value()), INK)
 	var offers := row(6)
 	content.add_child(offers)
 	for amount in [50_000, 120_000, 250_000]:
@@ -864,6 +1014,7 @@ func show_help() -> void:
 	help_step(content, "2", "控制居家噪音", "家中免场租，仍有电费、设备租金与固定运营费。静音会降低噪音和吞吐，邻里好感降到 20 就会被要求搬离。")
 	help_step(content, "3", "签约扩张", "累计 2 单后可部署模型。入住共享机房并累计 4 单后开放并发服务，园区签约容量超过 1 GW 后开放微调。")
 	help_step(content, "4", "扩大机房", "整租机房可提高吞吐。锁定至少 16 GW 后可自建，再决定把多少容量出租。")
+	help_step(content, "5", "交给运维", "运营稳定后可雇人自动派单。迁入更大场地可采购并转卖不同显卡。")
 	var start := action("开始运营", "primary")
 	start.pressed.connect(close_dialog)
 	content.add_child(start)
