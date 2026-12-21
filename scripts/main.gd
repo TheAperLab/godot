@@ -280,8 +280,11 @@ func add_order(parent: VBoxContainer, order: Dictionary) -> void:
 func add_hardware(workspace: HBoxContainer) -> void:
 	var content := workspace_panel(workspace, 0)
 	var indicators_line := row(8)
-	indicators_line.add_child(chip("%d 台在线" % game.active_slots(), GREEN, GREEN_SOFT))
+	indicators_line.add_child(chip("机柜 %d / %d · %d 台在线" % [game.racks.size(), game.rack_limit(), game.active_slots()], GREEN, GREEN_SOFT))
 	if not game.finished:
+		var rack_market := action("购买机柜", "soft" if game.racks.is_empty() else "plain")
+		rack_market.pressed.connect(show_rack_shop)
+		indicators_line.add_child(rack_market)
 		var hardware_market := action("显卡市场", "plain")
 		hardware_market.pressed.connect(show_hardware_market)
 		indicators_line.add_child(hardware_market)
@@ -302,9 +305,9 @@ func add_hardware(workspace: HBoxContainer) -> void:
 	content.add_child(map_frame)
 	yard_view = YardView.new()
 	map_frame.add_child(yard_view)
-	yard_view.rack_selected.connect(focus_rack)
+	yard_view.rack_selected.connect(select_cabinet)
 	yard_view.show_site(game, selected)
-	yard_view.focus_rack(focused_slot)
+	yard_view.focus_device(focused_slot)
 
 	var overlay := margin(12, 11, 12, 11)
 	map_frame.add_child(overlay)
@@ -321,8 +324,9 @@ func add_hardware(workspace: HBoxContainer) -> void:
 	labels.add_child(spacer(true))
 	var legend := row(5)
 	labels.add_child(legend)
-	legend.add_child(map_label("待租用 / 购买", Color("#564135"), Color("#e7d4be")))
-	legend.add_child(map_label("空闲", Color("#244b3f"), Color("#b1edcc")))
+	legend.add_child(map_label("+ 可放机柜", Color("#564135"), Color("#e7d4be")))
+	legend.add_child(map_label("空机柜", MUTED, SOFT))
+	legend.add_child(map_label("设备空闲", Color("#244b3f"), Color("#b1edcc")))
 	legend.add_child(map_label("运行中", Color("#654520"), Color("#ffe293")))
 	if not selected.is_empty() and game.assigned_slot(selected.id) < 0:
 		legend.add_child(map_label("可派单", NAV_INK, Color("#428878")))
@@ -365,13 +369,43 @@ func tint_rack_button(button: Button, active: bool, busy: bool) -> void:
 
 func focus_rack(slot: int) -> void:
 	focused_slot = slot
-	yard_view.focus_rack(slot)
+	yard_view.focus_device(slot)
 	for index in range(rack_buttons.size()):
 		rack_buttons[index].set_pressed_no_signal(index == slot)
 	for detail in rack_details.get_children():
 		rack_details.remove_child(detail)
 		detail.queue_free()
 	add_hardware_row(rack_details, slot)
+
+
+func select_cabinet(rack: int) -> void:
+	if rack < game.racks.size() and game.racks[rack] >= 0:
+		focus_rack(game.racks[rack])
+	elif not game.finished:
+		if rack >= game.racks.size():
+			show_rack_shop()
+		else:
+			show_hardware_market()
+
+
+func show_rack_shop() -> void:
+	var content := open_dialog("购买机柜", 438)
+	content.add_child(paragraph("每台机柜可放一张计算卡，退租或卖卡后可继续使用。"))
+	ledger_pair(content, "机柜数量", "%d / %d" % [game.racks.size(), game.rack_limit()], INK)
+	ledger_pair(content, "机柜价格", money(Business.RACK_PRICE), INK, true)
+	var issue := game.rack_purchase_issue()
+	if not issue.is_empty():
+		content.add_child(paragraph(issue, 12, ORANGE))
+	var buy := action("确认购买", "primary")
+	buy.disabled = not issue.is_empty()
+	buy.pressed.connect(buy_cabinet)
+	content.add_child(buy)
+
+
+func buy_cabinet() -> void:
+	var issue := game.purchase_rack()
+	close_dialog()
+	update_status(issue, "已购买机柜，可租用或采购计算卡。")
 
 
 func add_hardware_row(parent: VBoxContainer, slot: int) -> void:
@@ -439,9 +473,20 @@ func add_hardware_row(parent: VBoxContainer, slot: int) -> void:
 		return
 	if not online:
 		var for_rent := int(hardware.rent) > 0
-		var lease_button := action("租用" if for_rent else "查看", "default")
+		var rack_issue := game.device_rack_issue()
+		var need_rack := not rack_issue.is_empty()
+		var buy_rack := for_rent and need_rack and game.racks.size() < game.rack_limit()
+		var lease_button := action("购买机柜" if buy_rack else "租用" if for_rent else "查看", "default")
 		lease_button.custom_minimum_size.x = 67
-		lease_button.pressed.connect(lease_hardware.bind(slot) if for_rent else show_trade.bind(slot))
+		if buy_rack:
+			lease_button.pressed.connect(show_rack_shop)
+		elif for_rent:
+			lease_button.pressed.connect(lease_hardware.bind(slot))
+			lease_button.disabled = need_rack
+			if need_rack:
+				state.add_child(paragraph(rack_issue, 11, ORANGE))
+		else:
+			lease_button.pressed.connect(show_trade.bind(slot))
 		details.add_child(lease_button)
 	else:
 		var setup := action("配置", "default")
@@ -497,38 +542,21 @@ func add_settlement(workspace: HBoxContainer) -> void:
 		if slot >= 0:
 			detail.add_child(words("已分配给 %s" % Business.HARDWARE[slot].name, 11, GREEN, true))
 	var forecast := game.forecast()
-	content.add_child(words("今日账单", 13, INK, true))
+	var bill := game.monthly_bill()
+	content.add_child(words("月末账单" if game.finished else "今日预估", 13, INK, true))
 	var ledger := column(4)
 	content.add_child(ledger)
-	ledger_pair(ledger, "订单收入", money(int(forecast.revenue) - int(forecast.facility_income)), GREEN)
-	if game.location == Business.Site.OWNED:
-		ledger_pair(ledger, "分区租金收入", money(forecast.facility_income), GREEN)
-	for line in [
-		["显卡租金与维护" if int(forecast.maintenance) > 0 else "计算卡租金", int(forecast.hardware) + int(forecast.maintenance)],
-		["电费 · %d kWh" % forecast.kwh, forecast.energy],
-		["机房维护" if game.location == Business.Site.OWNED else "场地租金", forecast.site],
-		["广告投放", forecast.ads],
-		["固定运营费", forecast.overhead],
-		["贷款日息", forecast.interest],
-	]:
-		var expense := int(line[1])
-		ledger_pair(ledger, line[0], signed_money(-expense), ORANGE if expense else MUTED)
-	if int(forecast.boost) > 0:
-		ledger_pair(ledger, "水军投放", signed_money(-int(forecast.boost)), ORANGE)
-	if int(forecast.wages) > 0:
-		ledger_pair(ledger, "运维薪资", signed_money(-int(forecast.wages)), ORANGE)
-	ledger.add_child(horizontal_rule())
-	ledger_pair(ledger, "预计净收益", signed_money(forecast.net), delta_color(forecast.net), true)
-	if not game.history.is_empty():
-		var last: Dictionary = game.history.back()
-		content.add_child(words("上次结算 · 第 %d 天 · %s" % [last.day, signed_money(last.net)], 11, MUTED))
+	add_bill_rows(ledger, bill if game.finished else forecast)
+	if game.finished:
+		content.add_child(words("已统一结算" if game.month_closed else "经营提前结束 · 账单未结算", 11, MUTED))
 	else:
-		content.add_child(words("首笔账单将在结算后生成。", 11, MUTED))
+		ledger_pair(content, "本月已累计净额", signed_money(bill.net), delta_color(bill.net))
+		content.add_child(words("第 %d 天结束后统一收付" % Business.MAX_DAY, 11, MUTED))
 	content.add_child(spacer(true))
 	var status := ""
 	var status_color := MUTED
-	if not game.finished and game.cash + int(forecast.net) <= 0:
-		status = "已派订单不足以覆盖开支。可先让运维派单，再核对预估。" if game.auto_dispatch else "按当前计划结算会耗尽现金，本轮将结束。"
+	if not game.finished and game.day == Business.MAX_DAY and game.cash + int(bill.net) + int(forecast.net) <= 0:
+		status = "按当前计划月末结算后现金不足。可增加收入或筹措资金。"
 		status_color = ORANGE
 	elif not message.is_empty():
 		status = message
@@ -536,7 +564,7 @@ func add_settlement(workspace: HBoxContainer) -> void:
 	elif game.finished:
 		status = "目标已达成。" if game.won() else "本轮经营结束。"
 	elif game.location == 0 and game.neighbors + int(forecast.goodwill) <= Business.EVICTION_THRESHOLD:
-		status = "今天结算将触发驱逐。请减轻噪音或搬入机房。"
+		status = "今天运营结束后将触发驱逐。请减轻噪音或搬入机房。"
 		status_color = ORANGE
 	elif game.location == 0 and int(forecast.goodwill) < 0:
 		status = "预计邻里好感降低 %d 点。%d 点及以下会被要求搬离。" % [
@@ -544,16 +572,41 @@ func add_settlement(workspace: HBoxContainer) -> void:
 		]
 		status_color = ORANGE
 	elif game.auto_dispatch and game.crew_orders_left() > 0:
-		status = "运维将在日结前补派最多 %d 单。可以先到运维团队执行派单，核对账单。" % game.crew_orders_left()
+		status = "运维将在今天结束前补派最多 %d 单。" % game.crew_orders_left()
 	else:
 		status = "空闲设备可在配置中退租。"
 	var notice := paragraph(status, 11, status_color)
 	notice.custom_minimum_size.y = 37
 	content.add_child(notice)
-	var button := action("查看本轮结果  →" if game.finished else "结算第 %d 天  →" % game.day, "primary")
+	var next_label := "结束第 %d 天  →" % game.day
+	if game.day == Business.MAX_DAY:
+		next_label = "月末结算  →"
+	var button := action("查看本轮结果  →" if game.finished else next_label, "primary")
 	button.custom_minimum_size.y = 45
 	button.pressed.connect(show_results if game.finished else close_day)
 	content.add_child(button)
+
+
+func add_bill_rows(ledger: VBoxContainer, bill: Dictionary) -> void:
+	ledger_pair(ledger, "订单收入", money(int(bill.revenue) - int(bill.facility_income)), GREEN)
+	if int(bill.facility_income) > 0:
+		ledger_pair(ledger, "分区租金收入", money(bill.facility_income), GREEN)
+	for line in [
+		["显卡租金与维护" if int(bill.maintenance) > 0 else "计算卡租金", int(bill.hardware) + int(bill.maintenance)],
+		["电费 · %d kWh" % bill.kwh, bill.energy],
+		["场地费用", bill.site],
+		["广告投放", bill.ads],
+		["固定运营费", bill.overhead],
+		["贷款利息", bill.interest],
+	]:
+		var expense := int(line[1])
+		ledger_pair(ledger, line[0], signed_money(-expense), ORANGE if expense else MUTED)
+	if int(bill.boost) > 0:
+		ledger_pair(ledger, "水军投放", signed_money(-int(bill.boost)), ORANGE)
+	if int(bill.wages) > 0:
+		ledger_pair(ledger, "运维薪资", signed_money(-int(bill.wages)), ORANGE)
+	ledger.add_child(horizontal_rule())
+	ledger_pair(ledger, "净额", signed_money(bill.net), delta_color(bill.net), true)
 
 
 func add_footer(body: VBoxContainer) -> void:
@@ -602,7 +655,7 @@ func toggle_quiet() -> void:
 
 func dispatch_order(slot: int) -> void:
 	var issue := game.assign(slot, selected)
-	update_status(issue, "已派给 %s，结算时处理。" % Business.HARDWARE[slot].name)
+	update_status(issue, "已派给 %s，今天结束时处理。" % Business.HARDWARE[slot].name)
 
 
 func cancel_order(slot: int) -> void:
@@ -619,7 +672,9 @@ func close_day() -> void:
 	var report := game.settle()
 	selected = {}
 	message_is_error = int(report.net) < 0
-	message = "第 %d 天结算 · %d 单交付 · %s" % [report.day, report.completed, signed_money(report.net)]
+	message = "第 %d 天 · %d 单交付 · 已记账" % [report.day, report.completed]
+	if report.has("month_bill"):
+		message = "月末已结算 · %s" % signed_money(report.month_bill.net)
 	if int(report.trials) > 0:
 		message += " · 试用完成"
 	if int(report.crew_orders) > 0:
@@ -681,7 +736,7 @@ func release_hardware(slot: int) -> void:
 
 func show_hardware_market() -> void:
 	var content := open_dialog("显卡市场", 559)
-	content.add_child(paragraph("租用按日付费。自购一次性付款，每天付维护费，空闲时可以按折旧价卖出。"))
+	content.add_child(paragraph("租用与维护按天计费，月末结算。每张计算卡需要一台机柜。设备买入即时付款，空闲时可以按折旧价卖出。"))
 	for slot in range(Business.HARDWARE.size()):
 		var card: Dictionary = Business.HARDWARE[slot]
 		var description := "购入 %s · %s解锁" % [money(card.price), Business.LOCATIONS[card.sale_site].name]
@@ -710,6 +765,7 @@ func show_trade(slot: int) -> void:
 		content.add_child(sell_button)
 	else:
 		var issue := game.purchase_issue(slot)
+		var rack_issue := game.device_rack_issue()
 		if int(card.rent) > 0:
 			ledger_pair(content, "租金 / 天", money(card.rent), MUTED)
 		if not issue.is_empty():
@@ -720,8 +776,16 @@ func show_trade(slot: int) -> void:
 		content.add_child(buy)
 		if not game.leased[slot] and int(card.rent) > 0 and not game.finished:
 			var rental := action("先租用", "default")
+			rental.disabled = not rack_issue.is_empty()
 			rental.pressed.connect(lease_from_market.bind(slot))
 			content.add_child(rental)
+		if not game.finished and not game.leased[slot] and not rack_issue.is_empty():
+			if issue != rack_issue:
+				content.add_child(paragraph(rack_issue, 12, ORANGE))
+			if game.racks.size() < game.rack_limit():
+				var rack_shop := action("购买机柜", "soft")
+				rack_shop.pressed.connect(show_rack_shop)
+				content.add_child(rack_shop)
 	var back := action("返回显卡市场", "plain")
 	back.pressed.connect(show_hardware_market)
 	content.add_child(back)
@@ -742,7 +806,7 @@ func lease_from_market(slot: int) -> void:
 
 func show_team() -> void:
 	var content := open_dialog("运维团队", 538)
-	content.add_child(paragraph("运维可以用已到位的显卡选模型、提交订单。自动派单在日结前执行，已有的人工派单会保留。"))
+	content.add_child(paragraph("运维可以用已到位的显卡选模型、提交订单。自动派单在每天结束前执行，已有的人工派单会保留。"))
 	ledger_pair(content, "当前调度", Business.CREWS[game.crew].name, INK, true)
 	ledger_pair(content, "今天已代派 / 上限", "%d / %d" % [game.crew_dispatched, Business.CREWS[game.crew].limit], INK)
 	ledger_pair(content, "今日工资", money(game.crew_wages), MUTED)
@@ -844,7 +908,7 @@ func apply_market(advertising: bool, index: int) -> void:
 
 func apply_optional_promotion(use_boost: bool) -> void:
 	var issue := game.set_boosting(not game.boosting) if use_boost else game.set_trial(not game.trial_offered)
-	var hint := "水军已安排，按今晚账单收费。" if game.boosting else "已取消水军投放。"
+	var hint := "水军已安排，费用计入月末账单。" if game.boosting else "已取消水军投放。"
 	if not use_boost:
 		hint = "免费试用名额已上架，请给它派一张卡。" if game.trial_offered else "已关闭免费试用。"
 	finish_market_change(issue, hint)
@@ -892,7 +956,7 @@ func apply_location(index: int) -> void:
 	if issue.is_empty():
 		selected = {}
 	close_dialog()
-	update_status(issue, "已签署 %s。场租和电费从今天开始按新协议结算。" % Business.LOCATIONS[index].name)
+	update_status(issue, "已签署 %s。场租和电费从今天开始按新协议计费。" % Business.LOCATIONS[index].name)
 
 
 func show_campus() -> void:
@@ -1008,11 +1072,11 @@ func dialog_choice(parent: VBoxContainer, label: String, chosen: bool) -> Button
 
 func show_help() -> void:
 	var content := open_dialog("玩法说明", 505)
-	content.add_child(paragraph("开局现金 20 万。连续 %d 天结算后现金都大于 ¥0 即可过关，每天有 %s 固定运营费。" % [
+	content.add_child(paragraph("开局现金 20 万。第 %d 天月末结算后现金大于 ¥0 即可过关，每天有 %s 固定运营费。" % [
 		Business.MAX_DAY, money(Business.OPERATING_COST)
 	]))
 	help_step(content, "1", "让客户找到你", "付费投放和降价能增加知名度。交付免费试用也会积累口碑，过度投放和买水军会伤害公众好感。")
-	help_step(content, "2", "控制居家噪音", "家中免场租，仍有电费、设备租金与固定运营费。静音会降低噪音和吞吐，邻里好感降到 20 就会被要求搬离。")
+	help_step(content, "2", "控制居家噪音", "家中最多放两台机柜。购买机柜即时付款，经营收支在月末统一结算。静音可降低噪音，邻里好感降到 20 就会被要求搬离。")
 	help_step(content, "3", "签约扩张", "累计 2 单后可部署模型。入住共享机房并累计 4 单后开放并发服务，园区签约容量超过 1 GW 后开放微调。")
 	help_step(content, "4", "扩大机房", "整租机房可提高吞吐。锁定至少 16 GW 后可自建，再决定把多少容量出租。")
 	help_step(content, "5", "交给运维", "运营稳定后可雇人自动派单。迁入更大场地可采购并转卖不同显卡。")
@@ -1051,12 +1115,14 @@ func start_again() -> void:
 
 
 func show_history() -> void:
-	var content := open_dialog("账单记录", 469)
+	var content := open_dialog("月末账单", 469)
+	content.add_child(paragraph("经营收支已结算。" if game.month_closed else "以下是已累计的经营收支，第 %d 天结束后统一结算。" % Business.MAX_DAY))
+	add_bill_rows(content, game.monthly_bill())
 	if game.history.is_empty():
-		content.add_child(paragraph("结算第一天后，账单会出现在这里。"))
 		return
+	content.add_child(words("每日记录", 13, INK, true))
 	var journal := ScrollContainer.new()
-	journal.custom_minimum_size.y = mini(510, game.history.size() * 32)
+	journal.custom_minimum_size.y = mini(340, game.history.size() * 32)
 	journal.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	content.add_child(journal)
 	var entries := column(8)
@@ -1088,7 +1154,7 @@ func show_results() -> void:
 	if game.end_reason == "evicted":
 		content.add_child(paragraph("邻里好感降到 %d。下轮可以开静音、少租设备或提前搬进机房。" % game.neighbors))
 	elif not won:
-		content.add_child(paragraph("第 %d 天现金耗尽。连续 %d 天现金为正才能过关。" % [game.day, Business.MAX_DAY]))
+		content.add_child(paragraph("第 %d 天月末结算后现金不足。结算后现金大于 ¥0 才能过关。" % [game.day]))
 	var again := action("再玩一局", "primary")
 	again.pressed.connect(start_again)
 	content.add_child(again)

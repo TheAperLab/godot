@@ -5,9 +5,11 @@ signal rack_selected(slot: int)
 const Business = preload("res://scripts/business.gd")
 const MAP_SIZE := Vector2i(352, 236)
 const BACKDROP := Color("#cbd0c7")
+enum RackState { EMPTY, IDLE, BUSY }
 
 var room := PixelRoom.new()
 var viewport := SubViewport.new()
+var rack_devices: Array[int] = []
 
 
 func _ready() -> void:
@@ -44,23 +46,33 @@ func show_site(game: Business, order: Dictionary) -> void:
 	room.quiet = game.quiet
 	room.tenant_active = game.tenant_days > 0
 	room.construction_active = game.construction_days > 0
+	room.rack_limit = game.rack_limit()
+	rack_devices.assign(game.racks)
 	room.states.clear()
 	room.eligible_slots.clear()
-	for slot in range(Business.HARDWARE.size()):
-		room.states.append(2 if not game.jobs[slot].is_empty() else 1 if game.device_active(slot) else 0)
-		if not order.is_empty() and game.assignment_issue(slot, order).is_empty():
-			room.eligible_slots.append(slot)
+	for rack in range(rack_devices.size()):
+		var device := rack_devices[rack]
+		if device < 0:
+			room.states.append(RackState.EMPTY)
+			continue
+		room.states.append(RackState.IDLE if game.jobs[device].is_empty() else RackState.BUSY)
+		if not order.is_empty() and game.assignment_issue(device, order).is_empty():
+			room.eligible_slots.append(rack)
 	room.queue_redraw()
 
 
-func focus_rack(slot: int) -> void:
-	room.selected_slot = slot
+func focus_device(device: int) -> void:
+	room.selected_slot = rack_devices.find(device)
 	room.queue_redraw()
 
 
 func _get_tooltip(at_position: Vector2) -> String:
-	var slot := rack_at(at_position)
-	return Business.HARDWARE[slot].name if slot >= 0 else ""
+	var rack := rack_at(at_position)
+	if rack < 0:
+		return ""
+	if rack >= rack_devices.size():
+		return "购买机柜"
+	return "空机柜" if rack_devices[rack] < 0 else Business.HARDWARE[rack_devices[rack]].name
 
 
 func rack_at(at_position: Vector2) -> int:
@@ -138,6 +150,7 @@ class PixelRoom extends Node2D:
 	]
 
 	var states: Array[int] = []
+	var rack_limit := Business.HOME_RACK_LIMIT
 	var eligible_slots: Array[int] = []
 	var selected_slot := 0
 	var hovered_slot := -1
@@ -165,8 +178,13 @@ class PixelRoom extends Node2D:
 			queue_redraw()
 
 	func slot_at(point: Vector2) -> int:
-		for slot in range(RACKS.size() - 1, -1, -1):
+		for slot in range(rack_limit - 1, -1, -1):
 			var rack: Vector2 = RACKS[slot]
+			if slot >= states.size():
+				var offset := (point - project(rack + Vector2(0.38, 0.38))).abs()
+				if offset.x / 21.0 + offset.y / 11.0 <= 1.0:
+					return slot
+				continue
 			var height := rack_height(slot)
 			var top := project(rack + Vector2(0, 0.74), height)
 			var bottom := project(rack + Vector2(0.77, 0.74))
@@ -177,15 +195,17 @@ class PixelRoom extends Node2D:
 	func _draw() -> void:
 		draw_landscape()
 		draw_room()
+		for slot in range(states.size(), rack_limit):
+			draw_rack_plot(slot)
 		draw_furnishings()
-		for slot in range(3):
+		for slot in range(mini(3, states.size())):
 			draw_rack(slot)
 		draw_operator(Vector2(1.7 + 0.72 * sin(shift * 1.1), 3.25), 0)
 		if crew > 0:
 			draw_operator(Vector2(2.6 + 1.3 * sin(shift * 0.78), 2.0), 1)
 		if crew > 1:
 			draw_operator(Vector2(5.65, 1.9 + 0.43 * sin(shift * 1.3)), 2)
-		for slot in range(3, RACKS.size()):
+		for slot in range(3, states.size()):
 			draw_rack(slot)
 		draw_planter(Vector2(0.37, 4.47), Color("#eaac7f"))
 		draw_planter(Vector2(6.76, 4.42), Color("#c47c5f"))
@@ -505,11 +525,21 @@ class PixelRoom extends Node2D:
 	func rack_height(slot: int) -> float:
 		return 23.0 + float(slot % 3) * 3.0 + (4.0 if slot >= 3 else 0.0)
 
+	func draw_rack_plot(slot: int) -> void:
+		var origin: Vector2 = RACKS[slot]
+		var highlight := Color("#eee1b5") if slot == hovered_slot else Color("#d6ccb1")
+		flat(origin, Vector2(0.76, 0.76), 0, Color("#8c846e"))
+		flat(origin + Vector2(0.07, 0.07), Vector2(0.62, 0.62), 0, highlight)
+		var at := project(origin + Vector2(0.38, 0.38))
+		pixels(at - Vector2(3, 0), 7, 1, OUTLINE)
+		pixels(at - Vector2(0, 3), 1, 7, OUTLINE)
+
 	func draw_rack(slot: int) -> void:
 		var origin: Vector2 = RACKS[slot]
-		var state := states[slot] if slot < states.size() else 0
-		var accent := AMBER if state == 2 else MINT if state == 1 else OFFLINE
-		var shell := RACK_COLORS[slot].lerp(Color("#8d9b91"), 0.57) if state == 0 else RACK_COLORS[slot] as Color
+		var state := states[slot]
+		var accent := AMBER if state == RackState.BUSY else MINT if state == RackState.IDLE else OFFLINE
+		var tint: Color = RACK_COLORS[slot]
+		var shell := tint.lerp(Color("#8d9b91"), 0.57) if state == RackState.EMPTY else tint
 		if eligible_slots.has(slot):
 			flat(origin - Vector2(0.20, 0.18), Vector2(1.26, 1.25), 0, Color("#428878"))
 			flat(origin - Vector2(0.13, 0.11), Vector2(1.12, 1.11), 0, MINT)
@@ -528,18 +558,21 @@ class PixelRoom extends Node2D:
 			face(side, Vector2(0, 0.43), height, height + 1.0, shell.darkened(0.46))
 		var front := origin + Vector2(0.02, 0.745)
 		face(front, Vector2(0.73, 0), 1, total_height - 1, OUTLINE.darkened(0.12))
-		for tray in range(4):
+		face(front + Vector2(0.025, 0.004), Vector2(0.075, 0), 2, total_height - 2, shell.lightened(0.22))
+		face(front + Vector2(0.63, 0.004), Vector2(0.075, 0), 2, total_height - 2, shell.lightened(0.09))
+		var trays := 0 if state == RackState.EMPTY else 4
+		for tray in range(trays):
 			var elevation := 3.0 + tray * (total_height - 5.0) / 4.0
 			face(front + Vector2(0.04, 0.004), Vector2(0.62, 0), elevation, elevation + 3, shell.lightened(0.13))
 			face(front + Vector2(0.09, 0.008), Vector2(0.30, 0), elevation + 0.4, elevation + 1.35, OUTLINE)
 			var lit := accent
-			if state == 2 and (tray + tick) % 4 == 0:
+			if state == RackState.BUSY and (tray + tick) % 4 == 0:
 				lit = accent.darkened(0.43)
 			face(front + Vector2(0.51, 0.014), Vector2(0.085, 0), elevation + 0.1, elevation + 2, lit)
 		var marker := project(origin + Vector2(0.37, 0.89))
 		pixels(marker + Vector2(-3, 1), 7, 4, OUTLINE)
 		pixels(marker + Vector2(-2, 2), 5, 2, accent)
-		if state == 2 and not quiet:
+		if state == RackState.BUSY and not quiet:
 			var pulse := (tick + slot * 3) % 12
 			if pulse < 8:
 				var vapor := project(origin + Vector2(0.35, 0.35), total_height + 4 + pulse)

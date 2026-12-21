@@ -3,6 +3,8 @@ extends RefCounted
 const STARTING_CASH := 200_000
 const MAX_DAY := 30
 const OPERATING_COST := 7_000
+const HOME_RACK_LIMIT := 2
+const RACK_PRICE := 8_000
 const BOOST_COST := 4_500
 const BOOST_TRAFFIC := 3
 const TRAINING_VRAM := 16
@@ -132,7 +134,9 @@ var owned: Array[bool] = []
 var bought_on: Array[int] = []
 var installed: Array[int] = []
 var jobs: Array[Dictionary] = []
+var racks: Array[int] = []
 var history: Array[Dictionary] = []
+var month_closed := false
 var crew := 0
 var crew_wages := 0
 var crew_dispatched := 0
@@ -149,7 +153,8 @@ func _init() -> void:
 
 
 func net_worth() -> int:
-	return cash - debt + property_value() + equipment_value()
+	var pending := 0 if month_closed else int(monthly_bill().net)
+	return cash - debt + pending + property_value() + equipment_value() + racks.size() * RACK_PRICE
 
 
 func property_value() -> int:
@@ -229,17 +234,14 @@ func market_locked() -> bool:
 
 func set_campaign(index: int) -> String:
 	if market_locked():
-		return "今天已有新订单派发，撤单或结算后可更改推广。"
-	var forecast_today := forecast()
-	if cash < int(forecast_today.costs) - int(forecast_today.ads) + int(CAMPAIGNS[index].cost):
-		return "现金不足以支付推广和今天的开支。"
+		return "今天已有新订单派发，撤单或进入下一天后可更改推广。"
 	campaign = index
 	return ""
 
 
 func set_price(index: int) -> String:
 	if market_locked():
-		return "今天已有新订单派发，撤单或结算后可改价。"
+		return "今天已有新订单派发，撤单或进入下一天后可改价。"
 	price = index
 	return ""
 
@@ -247,8 +249,6 @@ func set_price(index: int) -> String:
 func set_boosting(enabled: bool) -> String:
 	if market_locked():
 		return "请在派单前调整水军投放。"
-	if enabled and not boosting and cash < int(forecast().costs) + BOOST_COST:
-		return "现金不足以支付水军费用和今天的开支。"
 	boosting = enabled
 	return ""
 
@@ -280,10 +280,8 @@ func sign_location(index: int) -> String:
 		return "请先进入园区机房，再签整机房长租协议。"
 	if delivered < int(offer.deals):
 		return "交付 %d 单后，机房才会开放这份协议。" % int(offer.deals)
-	var costs := forecast()
-	var required := int(offer.signing_fee) + int(offer.rent) + int(costs.costs) - int(costs.site)
-	if cash < required:
-		return "现金不足以支付签约费和今天的机房开支。"
+	if cash < int(offer.signing_fee):
+		return "现金不足以支付签约费。"
 	cash -= int(offer.signing_fee)
 	location = index
 	quiet = false
@@ -299,8 +297,8 @@ func reserve_grid() -> String:
 		return "进入园区并累计交付 %d 单后可以预订接入容量。" % EXPANSION_DEALS
 	if project_power_mw() >= BUILD_POWER_MW:
 		return "已具备 16 GW 建设容量。"
-	if cash < GRID_FEE + int(forecast().costs):
-		return "现金不足以付接入费和今天的开支。"
+	if cash < GRID_FEE:
+		return "现金不足以支付接入费。"
 	cash -= GRID_FEE
 	grid_reserved = true
 	return ""
@@ -313,8 +311,8 @@ func start_construction() -> String:
 		return "自建机房需要至少 16 GW 的已签约接入容量。"
 	if day + BUILD_DAYS + int(TENANCIES[0].days) - 1 > MAX_DAY:
 		return "剩余经营日不足以完工并交付最短的出租协议。"
-	if cash < BUILD_COST + int(forecast().costs):
-		return "现金不足以支付建造费和今天的开支。"
+	if cash < BUILD_COST:
+		return "现金不足以支付建造费。"
 	cash -= BUILD_COST
 	construction_days = BUILD_DAYS
 	return ""
@@ -369,8 +367,8 @@ func borrow(amount: int) -> String:
 
 func repay(amount: int) -> String:
 	amount = mini(amount, debt)
-	if cash < amount + int(forecast().costs):
-		return "还款后现金将不足以支付今天的开支。"
+	if cash < amount:
+		return "现金不足以还款。"
 	cash -= amount
 	debt -= amount
 	return ""
@@ -380,13 +378,44 @@ func set_quiet(enabled: bool) -> String:
 	if location > 0:
 		return "静音限功率只适用于家中机房。"
 	if market_locked():
-		return "今天已有新订单派发，撤单或结算后可切换静音。"
+		return "今天已有新订单派发，撤单或进入下一天后可切换静音。"
 	quiet = enabled
 	return ""
 
 
 func active_slots() -> int:
 	return leased.count(true) + owned.count(true)
+
+
+func rack_limit() -> int:
+	return HOME_RACK_LIMIT if location == Site.HOME else HARDWARE.size()
+
+
+func rack_purchase_issue() -> String:
+	if finished:
+		return "本轮经营已结束。"
+	if racks.size() >= rack_limit():
+		return "家中最多放 %d 台机柜，搬入机房后可扩容。" % HOME_RACK_LIMIT if location == Site.HOME else "当前机房的机柜位已满。"
+	if cash < RACK_PRICE:
+		return "现金不足以购买机柜。"
+	return ""
+
+
+func purchase_rack() -> String:
+	var issue := rack_purchase_issue()
+	if not issue.is_empty():
+		return issue
+	cash -= RACK_PRICE
+	racks.append(-1)
+	return ""
+
+
+func device_rack_issue() -> String:
+	if racks.has(-1):
+		return ""
+	if racks.size() < rack_limit():
+		return "请先购买一台空机柜。"
+	return "机柜已满。请先腾出一个机柜，或搬到更大的场地。" if location == Site.HOME else "机柜已满。请先腾出一个机柜。"
 
 
 func device_active(slot: int) -> bool:
@@ -406,8 +435,10 @@ func lease(slot: int) -> String:
 		return "此设备当前只开放购买。"
 	if device_active(slot):
 		return "这台设备已在机架中。"
-	if int(forecast().costs) + int(HARDWARE[slot].rent) > cash:
-		return "现金不足以支付今天的租金和开支。"
+	var issue := device_rack_issue()
+	if not issue.is_empty():
+		return issue
+	racks[racks.find(-1)] = slot
 	leased[slot] = true
 	return ""
 
@@ -419,6 +450,7 @@ func release(slot: int) -> String:
 		return "设备有已派发的任务，请先完成任务或取消派单。"
 	leased[slot] = false
 	installed[slot] = -1
+	racks[racks.find(slot)] = -1
 	return ""
 
 
@@ -430,12 +462,9 @@ func purchase_issue(slot: int) -> String:
 		return "迁入%s后可以采购。" % LOCATIONS[card.sale_site].name
 	if not jobs[slot].is_empty():
 		return "设备有已派发的任务，空闲时可以买断。"
-	var expenses := int(forecast().costs) + int(card.maintenance)
-	if leased[slot]:
-		expenses -= int(card.rent)
-	if cash < int(card.price) + expenses:
-		return "资金不足以买入并支付今天的开支。"
-	return ""
+	if cash < int(card.price):
+		return "现金不足以购买设备。"
+	return "" if leased[slot] else device_rack_issue()
 
 
 func purchase(slot: int) -> String:
@@ -443,6 +472,8 @@ func purchase(slot: int) -> String:
 	if not issue.is_empty():
 		return issue
 	cash -= int(HARDWARE[slot].price)
+	if not leased[slot]:
+		racks[racks.find(-1)] = slot
 	leased[slot] = false
 	owned[slot] = true
 	bought_on[slot] = day
@@ -470,6 +501,7 @@ func sell(slot: int) -> String:
 	cash += resale_value(slot)
 	owned[slot] = false
 	installed[slot] = -1
+	racks[racks.find(slot)] = -1
 	return ""
 
 
@@ -572,8 +604,8 @@ func set_crew(level: int) -> String:
 	if delivered < int(replacement.deals):
 		return "累计交付 %d 单后开放雇佣。" % replacement.deals
 	var wages := maxi(crew_wages, int(replacement.wage))
-	if level > 0 and cash < int(replacement.hire) + int(forecast().costs) - crew_wages + wages:
-		return "资金不足以支付入职费和今天的开支。"
+	if cash < int(replacement.hire):
+		return "现金不足以支付入职费。"
 	cash -= int(replacement.hire)
 	crew = level
 	crew_wages = wages
@@ -705,6 +737,18 @@ func forecast() -> Dictionary:
 	}
 
 
+func monthly_bill() -> Dictionary:
+	var bill := {
+		"revenue": 0, "facility_income": 0, "costs": 0, "net": 0,
+		"hardware": 0, "energy": 0, "site": 0, "ads": 0, "interest": 0,
+		"boost": 0, "overhead": 0, "maintenance": 0, "wages": 0, "kwh": 0,
+	}
+	for report in history:
+		for item in bill:
+			bill[item] += int(report[item])
+	return bill
+
+
 func settle() -> Dictionary:
 	if finished:
 		return {}
@@ -721,14 +765,13 @@ func settle() -> Dictionary:
 		job.remaining = maxi(0, int(job.remaining) - capacity(slot, int(job.order.type)))
 		if int(job.remaining) == 0:
 			var trial: bool = job.order.get("trial", false)
-			results.append({"title": job.order.title, "text": "试用完成" if trial else "已交付", "paid": not trial})
+			results.append({"title": job.order.title, "text": "试用完成" if trial else "已交付", "paid": not trial and day == MAX_DAY})
 			jobs[slot] = {}
 		else:
 			job.started = true
 			var percent := roundi(100.0 * (int(job.order.work) - int(job.remaining)) / int(job.order.work))
 			results.append({"title": job.order.title, "text": "微调 %d%%" % percent, "paid": false})
 	report["results"] = results
-	cash += int(report.net)
 	tenant_total += int(report.facility_income)
 	if tenant_days > 0:
 		tenant_days -= 1
@@ -741,10 +784,15 @@ func settle() -> Dictionary:
 	ad_pressure = int(report.marketing.pressure)
 	neighbors = clampi(neighbors + int(report.goodwill), 0, 100)
 	history.append(report)
+	if day == MAX_DAY:
+		var bill := monthly_bill()
+		cash += int(bill.net)
+		month_closed = true
+		report["month_bill"] = bill
 	campaign = 0
 	boosting = false
 	trial_offered = false
-	if cash <= 0:
+	if month_closed and cash <= 0:
 		end_reason = "insolvent"
 	elif location == 0 and neighbors <= EVICTION_THRESHOLD:
 		end_reason = "evicted"
