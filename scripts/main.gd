@@ -1,25 +1,30 @@
 extends Control
 
 const Business = preload("res://scripts/business.gd")
+const YardView = preload("res://scripts/yard_view.gd")
 
-const PAPER := Color("#f4f2ed")
-const WHITE := Color("#fffefa")
-const INK := Color("#222421")
-const MUTED := Color("#62645c")
-const BORDER := Color("#e3e0d7")
-const SOFT := Color("#f4f2ec")
-const ORANGE := Color("#d34e24")
-const ORANGE_SOFT := Color("#fbeadf")
-const GREEN := Color("#2f6a4b")
-const GREEN_SOFT := Color("#e9f1e7")
-const BLUE := Color("#385982")
-const BLUE_SOFT := Color("#e9eff6")
-const VIOLET := Color("#6a4f8b")
-const VIOLET_SOFT := Color("#f1ebf6")
+const PAPER := Color("#e5e7cf")
+const WHITE := Color("#fff6dc")
+const INK := Color("#273d35")
+const MUTED := Color("#526359")
+const BORDER := Color("#b5b393")
+const SOFT := Color("#f0e8cf")
+const ORANGE := Color("#a7472f")
+const ORANGE_SOFT := Color("#f6d9b6")
+const GREEN := Color("#386747")
+const GREEN_SOFT := Color("#d9e6be")
+const BLUE := Color("#366178")
+const BLUE_SOFT := Color("#dce9e5")
+const VIOLET := Color("#655482")
+const VIOLET_SOFT := Color("#e9dded")
 const TYPE_NAMES := ["单人调用", "多人调用", "模型微调", "算力租赁"]
 const TYPE_COLORS := [BLUE, ORANGE, VIOLET, GREEN]
 const TYPE_BACKGROUNDS := [BLUE_SOFT, ORANGE_SOFT, VIOLET_SOFT, GREEN_SOFT]
 const SLOT_COLORS := [BLUE, ORANGE, VIOLET]
+const NAV := Color("#29463c")
+const NAV_INK := Color("#f9efce")
+const NAV_HOVER := Color("#466757")
+const EDGE := Color("#758474")
 
 var game := Business.new()
 var selected: Dictionary = {}
@@ -28,13 +33,12 @@ var message_is_error := false
 var screen: VBoxContainer
 var modal: ColorRect
 var order_scroll: ScrollContainer
-var hardware_scroll: ScrollContainer
+var yard_view: YardView
+var rack_details: VBoxContainer
+var rack_buttons: Array[Button] = []
+var focused_slot := 0
 var normal_font: Font
 var strong_font: Font
-var hero_asset: Texture2D
-var home_asset: Texture2D
-var server_asset: Texture2D
-var gpu_assets: Array[Texture2D] = []
 
 
 func _ready() -> void:
@@ -48,16 +52,6 @@ func _ready() -> void:
 	emphasized.base_font = normal_font
 	emphasized.variation_embolden = 0.55
 	strong_font = emphasized
-	if ResourceLoader.exists("res://assets/datacenter.webp"):
-		hero_asset = load("res://assets/datacenter.webp")
-	if ResourceLoader.exists("res://assets/home.webp"):
-		home_asset = load("res://assets/home.webp")
-	if ResourceLoader.exists("res://assets/server.png"):
-		server_asset = load("res://assets/server.png")
-	for card in Business.HARDWARE:
-		var path := "res://assets/gpu_%s.png" % card.key
-		var image: Texture2D = load(path) if ResourceLoader.exists(path) else server_asset
-		gpu_assets.append(image)
 	render()
 
 
@@ -72,13 +66,13 @@ func render() -> void:
 	var body_background := panel(PAPER, Color.TRANSPARENT, 0)
 	body_background.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	screen.add_child(body_background)
-	var inset := margin(38, 23, 38, 13)
+	var inset := margin(24, 12, 24, 10)
 	body_background.add_child(inset)
-	var body := column(17)
+	var body := column(11)
 	inset.add_child(body)
 	add_intro(body)
 	add_stats(body)
-	var workspace := row(16)
+	var workspace := row(12)
 	workspace.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	body.add_child(workspace)
 	add_orders(workspace)
@@ -88,53 +82,48 @@ func render() -> void:
 
 
 func add_header() -> void:
-	var header := panel(WHITE, BORDER, 0)
-	header.custom_minimum_size.y = 66
+	var header := panel(NAV, Color.TRANSPARENT, 0)
+	header.custom_minimum_size.y = 60
 	screen.add_child(header)
-	var spacing := margin(37, 0, 38, 0)
+	var spacing := margin(24, 0, 24, 0)
 	header.add_child(spacing)
 	var content := row(10)
 	content.alignment = BoxContainer.ALIGNMENT_CENTER
 	spacing.add_child(content)
 
-	var logo := glyph("brand", WHITE, ORANGE, 34)
+	var logo := glyph("brand", NAV, Color("#f6d48a"), 34)
 	content.add_child(logo)
-	var brand := words("COMPUTE YARD", 18, INK, true)
+	var brand := words("算力工场", 22, NAV_INK, true)
 	brand.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	content.add_child(brand)
 	var divider := ColorRect.new()
-	divider.color = BORDER
+	divider.color = NAV_HOVER
 	divider.custom_minimum_size = Vector2(1, 19)
 	divider.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	var divider_space := margin(9, 0, 8, 0)
 	divider_space.add_child(divider)
 	content.add_child(divider_space)
-	content.add_child(words("算力工场", 14, MUTED, true))
+	content.add_child(words("COMPUTE YARD", 12, Color("#b9d2ae"), true))
 	content.add_child(spacer())
-	var acquisition := action("获客策略", "soft")
+	var acquisition := action("获客策略", "nav")
 	acquisition.disabled = game.finished
 	acquisition.pressed.connect(show_acquisition)
 	content.add_child(acquisition)
 	for item in [["运维团队", show_team], ["场地协议", show_locations], ["银行贷款", show_bank], ["玩法说明", show_help]]:
-		var button := action(item[0], "plain")
+		var button := action(item[0], "nav")
 		button.disabled = game.finished and item[0] != "玩法说明"
 		button.pressed.connect(item[1])
 		content.add_child(button)
-	var reset := action("重新开始", "default")
+	var reset := action("重新开始", "nav")
 	reset.custom_minimum_size.x = 104
 	reset.pressed.connect(show_reset)
 	content.add_child(reset)
 
 
 func add_intro(body: VBoxContainer) -> void:
-	var intro := row(16)
+	var intro := row(14)
 	body.add_child(intro)
-	var copy := column(3)
-	intro.add_child(copy)
-	copy.add_child(words("运营总览", 35, INK, true))
-	copy.add_child(words("从 %s 启动，在 %d 天里每次结算后都保持现金大于 ¥0。" % [
-		money(Business.STARTING_CASH), Business.MAX_DAY
-	], 14, MUTED))
+	intro.add_child(words("运营总览", 26, INK, true))
 	intro.add_child(spacer())
 	var timeline := column(7)
 	timeline.size_flags_vertical = Control.SIZE_SHRINK_CENTER
@@ -149,16 +138,16 @@ func add_intro(body: VBoxContainer) -> void:
 	for day_number in range(1, Business.MAX_DAY + 1):
 		var color := BORDER
 		if day_number < game.day or game.finished and day_number == game.day:
-			color = Color("#dca28b")
+			color = Color("#77916b")
 		elif day_number == game.day:
 			color = ORANGE
 		var block := panel(color, Color.TRANSPARENT, 3)
-		block.custom_minimum_size = Vector2(8, 5)
+		block.custom_minimum_size = Vector2(8, 7)
 		segments.add_child(block)
 
 
 func add_stats(body: VBoxContainer) -> void:
-	var stats := row(13)
+	var stats := row(12)
 	body.add_child(stats)
 	add_stat(stats, "可用资金", money(game.cash), "净资产 %s · 贷款 %s" % [
 		money(game.net_worth()), money(game.debt)
@@ -181,11 +170,11 @@ func add_stats(body: VBoxContainer) -> void:
 
 
 func add_stat(parent: HBoxContainer, title: String, value: String, hint: String, icon: String, tint: Color, pale: Color, value_color := INK) -> void:
-	var surface := panel(WHITE, BORDER, 13)
+	var surface := panel(WHITE, EDGE, 4)
 	surface.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	surface.custom_minimum_size.y = 91
+	surface.custom_minimum_size.y = 76
 	parent.add_child(surface)
-	var spacing := margin(14, 10, 15, 10)
+	var spacing := margin(12, 6, 12, 7)
 	surface.add_child(spacing)
 	var contents := row(12)
 	spacing.add_child(contents)
@@ -195,16 +184,15 @@ func add_stat(parent: HBoxContainer, title: String, value: String, hint: String,
 	text_stack.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	contents.add_child(text_stack)
 	text_stack.add_child(words(title, 12, MUTED))
-	text_stack.add_child(words(value, 26, value_color, true))
+	text_stack.add_child(words(value, 24, value_color, true))
 	text_stack.add_child(words(hint, 11, MUTED))
 
 
 func add_orders(workspace: HBoxContainer) -> void:
-	var content := workspace_panel(workspace, 325)
+	var content := workspace_panel(workspace, 275)
 	var available := game.orders()
 	var heading := section_heading("订单市场", count_chip("%d 个订单" % available.size()))
 	content.add_child(heading)
-	content.add_child(words("选中一张订单，再到机架派单。", 13, MUTED))
 	var scroll_position := order_scroll.scroll_vertical if is_instance_valid(order_scroll) else 0
 	order_scroll = ScrollContainer.new()
 	order_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -222,8 +210,9 @@ func add_orders(workspace: HBoxContainer) -> void:
 		empty.add_child(inset)
 		var instructions := column(9)
 		inset.add_child(instructions)
+		instructions.add_child(glyph("mail", GREEN, GREEN_SOFT, 52))
 		instructions.add_child(words("今天还没有客流", 16, INK, true))
-		instructions.add_child(paragraph("投放广告、降价，或腾出一张卡给潜在客户免费试用。"))
+		instructions.add_child(paragraph("投放广告、降价或开放免费试用。", 12))
 		var marketing := action("选择获客策略", "primary")
 		marketing.pressed.connect(show_acquisition)
 		instructions.add_child(marketing)
@@ -305,61 +294,84 @@ func add_hardware(workspace: HBoxContainer) -> void:
 		var planner := action("机房招租" if game.location == Business.Site.OWNED else "园区扩张", "soft")
 		planner.pressed.connect(show_campus)
 		indicators_line.add_child(planner)
-	content.add_child(section_heading("算力机房", indicators_line))
-	var hero := panel(Color("#24252a"), Color.TRANSPARENT, 11)
-	hero.clip_contents = true
-	hero.custom_minimum_size.y = 225
-	content.add_child(hero)
-	var scene_art := home_asset if game.location == 0 and home_asset != null else hero_asset
-	if scene_art:
-		var image := texture(scene_art, TextureRect.STRETCH_KEEP_ASPECT_COVERED)
-		hero.add_child(image)
-		image.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-		image.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var overlay := margin(13, 12, 12, 12)
-	hero.add_child(overlay)
-	var overlay_column := column(4)
-	overlay.add_child(overlay_column)
-	var label_frame := panel(Color("#222326"), Color("#4b4846"), 6)
-	label_frame.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
-	overlay_column.add_child(label_frame)
-	var label_inset := margin(9, 4, 9, 4)
-	label_frame.add_child(label_inset)
-	var hero_label := row(6)
-	label_inset.add_child(hero_label)
-	hero_label.add_child(glyph("light", Color("#ff9862"), Color.TRANSPARENT, 10))
+	content.add_child(section_heading("机房现场", indicators_line))
+
+	var map_frame := panel(YardView.BACKDROP, EDGE, 0)
+	map_frame.custom_minimum_size.y = 320
+	map_frame.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	content.add_child(map_frame)
+	yard_view = YardView.new()
+	map_frame.add_child(yard_view)
+	yard_view.rack_selected.connect(focus_rack)
+	yard_view.show_site(game, selected)
+	yard_view.focus_rack(focused_slot)
+
+	var overlay := margin(12, 11, 12, 11)
+	map_frame.add_child(overlay)
+	var labels := column(3)
+	overlay.add_child(labels)
 	var caption: String = game.venue().name
-	if game.location == 0:
-		caption += " · 预计 %d dBA" % game.utilities().noise
+	if game.location == Business.Site.HOME:
+		caption += " · %d dBA" % game.utilities().noise
 	else:
 		caption += " · " + power_text(float(game.venue().power_mw))
 		if game.location >= Business.Site.FULL:
 			caption += " · 吞吐 %d%%" % roundi(game.throughput_factor() * 100)
-	hero_label.add_child(words(caption, 11, Color("#fff1e9"), true))
-	overlay_column.add_child(spacer(true))
-	var indicators := row(10)
-	overlay_column.add_child(indicators)
+	labels.add_child(map_label(caption, NAV_INK, NAV))
+	labels.add_child(spacer(true))
+	var legend := row(5)
+	labels.add_child(legend)
+	legend.add_child(map_label("待租用 / 购买", Color("#564135"), Color("#e7d4be")))
+	legend.add_child(map_label("空闲", Color("#244b3f"), Color("#b1edcc")))
+	legend.add_child(map_label("运行中", Color("#654520"), Color("#ffe293")))
+	if not selected.is_empty() and game.assigned_slot(selected.id) < 0:
+		legend.add_child(map_label("可派单", NAV_INK, Color("#428878")))
+	ignore_mouse(overlay)
+
+	var stations := row(5)
+	content.add_child(stations)
+	rack_buttons.clear()
 	for slot in range(Business.HARDWARE.size()):
-		var online := game.device_active(slot)
-		var lamp := panel(Color("#282729"), Color("#504a47"), 5)
-		indicators.add_child(lamp)
-		var padding := margin(6, 2, 7, 2)
-		lamp.add_child(padding)
-		var indicator := row(3)
-		padding.add_child(indicator)
-		indicator.add_child(glyph("light", Color("#f3955c") if online else Color("#828078"), Color.TRANSPARENT, 10))
-		indicator.add_child(words(Business.HARDWARE[slot].name, 10, Color("#f9e8dc") if online else Color("#ccc2b7")))
-	var scroll_position := hardware_scroll.scroll_vertical if is_instance_valid(hardware_scroll) else 0
-	hardware_scroll = ScrollContainer.new()
-	hardware_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	hardware_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	content.add_child(hardware_scroll)
-	var hardware := column(7)
-	hardware.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	hardware_scroll.add_child(hardware)
-	for slot in range(Business.HARDWARE.size()):
-		add_hardware_row(hardware, slot)
-	hardware_scroll.set_deferred("scroll_vertical", scroll_position)
+		var active := game.device_active(slot)
+		var busy := not game.jobs[slot].is_empty()
+		var status := "运行中" if busy else "空闲" if active else "待租用" if int(Business.HARDWARE[slot].rent) > 0 else "限购买"
+		var button := action(Business.HARDWARE[slot].name, "default")
+		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		button.custom_minimum_size.y = 36
+		button.toggle_mode = true
+		button.set_pressed_no_signal(slot == focused_slot)
+		button.tooltip_text = status
+		button.accessibility_name = "%s · %s" % [Business.HARDWARE[slot].name, status]
+		tint_rack_button(button, active, busy)
+		button.pressed.connect(focus_rack.bind(slot))
+		stations.add_child(button)
+		rack_buttons.append(button)
+	rack_details = column(0)
+	content.add_child(rack_details)
+	add_hardware_row(rack_details, focused_slot)
+
+
+func map_label(label: String, ink: Color, background: Color) -> PanelContainer:
+	var tag := chip(label, ink, background)
+	tag.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	return tag
+
+
+func tint_rack_button(button: Button, active: bool, busy: bool) -> void:
+	var color := Color("#ead7a3") if busy else GREEN_SOFT if active else SOFT
+	button.add_theme_stylebox_override("normal", surface_style(color, EDGE, 4))
+	button.add_theme_stylebox_override("pressed", surface_style(Color("#f9e4a6"), ORANGE, 4))
+
+
+func focus_rack(slot: int) -> void:
+	focused_slot = slot
+	yard_view.focus_rack(slot)
+	for index in range(rack_buttons.size()):
+		rack_buttons[index].set_pressed_no_signal(index == slot)
+	for detail in rack_details.get_children():
+		rack_details.remove_child(detail)
+		detail.queue_free()
+	add_hardware_row(rack_details, slot)
 
 
 func add_hardware_row(parent: VBoxContainer, slot: int) -> void:
@@ -368,27 +380,15 @@ func add_hardware_row(parent: VBoxContainer, slot: int) -> void:
 	var model := game.installed[slot]
 	var job := game.jobs[slot]
 	var stripe: Color = SLOT_COLORS[slot % SLOT_COLORS.size()]
-	var shell := panel(Color("#fbfaf6"), BORDER, 9)
+	var shell := panel(SOFT, BORDER, 4)
 	shell.custom_minimum_size.y = 67
 	parent.add_child(shell)
 	var inset := margin(9, 5, 9, 5)
 	shell.add_child(inset)
 	var details := row(9)
 	inset.add_child(details)
-	var preview := panel(Color("#282a2b"), Color.TRANSPARENT, 6)
-	preview.clip_contents = true
-	preview.custom_minimum_size = Vector2(65, 43)
-	preview.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	details.add_child(preview)
-	if gpu_assets[slot]:
-		var image := texture(gpu_assets[slot], TextureRect.STRETCH_KEEP_ASPECT_CENTERED)
-		image.modulate.a = 1.0 if online else 0.72
-		preview.add_child(image)
-		image.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	else:
-		var icon := glyph("rack", stripe.lightened(0.3), Color.TRANSPARENT, 31)
-		preview.add_child(icon)
-		icon.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
+	var accent := GREEN if online else MUTED
+	details.add_child(glyph("rack", NAV_INK, accent, 36))
 	var identity := column(2)
 	identity.custom_minimum_size.x = 116
 	identity.size_flags_vertical = Control.SIZE_SHRINK_CENTER
@@ -462,10 +462,10 @@ func add_hardware_row(parent: VBoxContainer, slot: int) -> void:
 
 
 func add_settlement(workspace: HBoxContainer) -> void:
-	var content := workspace_panel(workspace, 319)
+	var content := workspace_panel(workspace, 287)
 	var reports := action("账单记录", "plain")
 	reports.pressed.connect(show_history)
-	content.add_child(section_heading("当日调度", reports))
+	content.add_child(section_heading("调度账本", reports))
 	var info := panel(SOFT, BORDER, 9)
 	info.custom_minimum_size.y = 90
 	content.add_child(info)
@@ -475,7 +475,7 @@ func add_settlement(workspace: HBoxContainer) -> void:
 	inset.add_child(detail)
 	if selected.is_empty():
 		detail.add_child(words("待选择订单", 14, INK, true))
-		detail.add_child(paragraph("在左侧选订单，再把它派给满足要求的计算卡。", 12))
+		detail.add_child(paragraph("先选订单，再选择机架派单。", 12))
 	else:
 		var type := int(selected.type)
 		detail.add_child(words(selected.title, 14, INK, true))
@@ -546,7 +546,7 @@ func add_settlement(workspace: HBoxContainer) -> void:
 	elif game.auto_dispatch and game.crew_orders_left() > 0:
 		status = "运维将在日结前补派最多 %d 单。可以先到运维团队执行派单，核对账单。" % game.crew_orders_left()
 	else:
-		status = "租用设备每天计费，闲置设备可以在配置中退租。"
+		status = "空闲设备可在配置中退租。"
 	var notice := paragraph(status, 11, status_color)
 	notice.custom_minimum_size.y = 37
 	content.add_child(notice)
@@ -583,6 +583,7 @@ func pick_order(order: Dictionary) -> void:
 		message = ""
 		message_is_error = false
 	else:
+		focused_slot = slot
 		message = "订单已派给 %s。" % Business.HARDWARE[slot].name
 		message_is_error = false
 	render()
@@ -1041,6 +1042,7 @@ func show_reset() -> void:
 
 func start_again() -> void:
 	close_dialog()
+	focused_slot = 0
 	game = Business.new()
 	selected = {}
 	message = ""
@@ -1144,15 +1146,15 @@ func ledger_pair(parent: VBoxContainer, title: String, value: String, tint: Colo
 
 
 func workspace_panel(parent: HBoxContainer, width: int) -> VBoxContainer:
-	var surface := panel(WHITE, BORDER, 13)
+	var surface := panel(WHITE, EDGE, 4)
 	parent.add_child(surface)
 	if width == 0:
 		surface.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	else:
 		surface.custom_minimum_size.x = width
-	var spacing := margin(15, 13, 15, 13)
+	var spacing := margin(12, 11, 12, 11)
 	surface.add_child(spacing)
-	var content := column(9)
+	var content := column(8)
 	spacing.add_child(content)
 	return content
 
@@ -1211,12 +1213,17 @@ func action(title: String, variant: String) -> Button:
 		"primary":
 			fill = ORANGE
 			border_color = ORANGE
-			hover_fill = Color("#b33c18")
+			hover_fill = Color("#873828")
 			ink = Color.WHITE
 		"plain":
 			fill = Color.TRANSPARENT
 			border_color = Color.TRANSPARENT
 			hover_fill = SOFT
+		"nav":
+			fill = NAV
+			border_color = NAV_HOVER
+			hover_fill = NAV_HOVER
+			ink = NAV_INK
 		"soft":
 			fill = ORANGE_SOFT
 			border_color = ORANGE_SOFT
@@ -1228,8 +1235,8 @@ func action(title: String, variant: String) -> Button:
 		if state == "hover" or state == "pressed":
 			state_fill = hover_fill
 		elif state == "disabled":
-			state_fill = SOFT
-			tint = MUTED
+			state_fill = NAV if variant == "nav" else SOFT
+			tint = Color("#95aa9a") if variant == "nav" else MUTED
 		var style := surface_style(state_fill, border_color, 7)
 		style.content_margin_left = 9
 		style.content_margin_right = 9
@@ -1286,7 +1293,7 @@ func surface_style(fill: Color, edge: Color, radius: int) -> StyleBoxFlat:
 	style.bg_color = fill
 	style.border_color = edge
 	style.set_border_width_all(1 if edge.a > 0 else 0)
-	style.set_corner_radius_all(radius)
+	style.set_corner_radius_all(mini(radius, 4))
 	for side in [SIDE_LEFT, SIDE_TOP, SIDE_RIGHT, SIDE_BOTTOM]:
 		style.set_content_margin(side, 0)
 	return style
@@ -1297,15 +1304,6 @@ func horizontal_rule() -> ColorRect:
 	divider.color = BORDER
 	divider.custom_minimum_size.y = 1
 	return divider
-
-
-func texture(asset: Texture2D, mode: TextureRect.StretchMode) -> TextureRect:
-	var image := TextureRect.new()
-	image.texture = asset
-	image.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	image.stretch_mode = mode
-	image.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	return image
 
 
 func ignore_mouse(element: Control) -> void:
@@ -1331,8 +1329,20 @@ func draw_glyph(target: Control, symbol: String, color: Color) -> void:
 	var center := target.size * 0.5
 	match symbol:
 		"brand":
-			for offset in [Vector2(-5, 4), Vector2(0, 0), Vector2(5, -4)]:
-				target.draw_line(center + offset + Vector2(-4, 4), center + offset + Vector2(4, -4), color, 2.1, true)
+			target.draw_rect(Rect2(center + Vector2(-8, -7), Vector2(16, 13)), color)
+			target.draw_rect(Rect2(center + Vector2(-5, -4), Vector2(10, 6)), Color("#f6d48a"))
+			target.draw_rect(Rect2(center + Vector2(-2, 6), Vector2(4, 3)), color)
+			target.draw_rect(Rect2(center + Vector2(-6, 9), Vector2(12, 2)), color)
+			target.draw_rect(Rect2(center + Vector2(-3, -2), Vector2(3, 2)), color)
+		"mail":
+			target.draw_rect(Rect2(center + Vector2(-15, -10), Vector2(30, 21)), color)
+			target.draw_rect(Rect2(center + Vector2(-12, -7), Vector2(24, 15)), Color("#fff0ba"))
+			for step in range(8):
+				var left := center + Vector2(-12 + step, -6 + step)
+				var right := center + Vector2(10 - step, -6 + step)
+				target.draw_rect(Rect2(left, Vector2(4, 2)), color)
+				target.draw_rect(Rect2(right, Vector2(4, 2)), color)
+			target.draw_rect(Rect2(center + Vector2(-3, 2), Vector2(6, 5)), ORANGE)
 		"cash":
 			target.draw_rect(Rect2(center - Vector2(8, 6), Vector2(16, 12)), color, false, 1.5)
 			target.draw_arc(center, 2.8, 0, TAU, 20, color, 1.3, true)
