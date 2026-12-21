@@ -131,8 +131,8 @@ func add_intro(body: VBoxContainer) -> void:
 	var copy := column(3)
 	intro.add_child(copy)
 	copy.add_child(words("运营总览", 35, INK, true))
-	copy.add_child(words("从家中出租算力，在 %d 天内达到 %s 净资产并交付一个微调项目。" % [
-		Business.MAX_DAY, money(Business.TARGET_CASH)
+	copy.add_child(words("从 %s 启动，在 %d 天里每次结算后都保持现金大于 ¥0。" % [
+		money(Business.STARTING_CASH), Business.MAX_DAY
 	], 14, MUTED))
 	intro.add_child(spacer())
 	var timeline := column(7)
@@ -152,7 +152,7 @@ func add_intro(body: VBoxContainer) -> void:
 		elif day_number == game.day:
 			color = ORANGE
 		var block := panel(color, Color.TRANSPARENT, 3)
-		block.custom_minimum_size = Vector2(11, 5)
+		block.custom_minimum_size = Vector2(8, 5)
 		segments.add_child(block)
 
 
@@ -162,8 +162,8 @@ func add_stats(body: VBoxContainer) -> void:
 	add_stat(stats, "可用资金", money(game.cash), "净资产 %s · 贷款 %s" % [
 		money(game.net_worth()), money(game.debt)
 	], "cash", ORANGE, ORANGE_SOFT)
-	add_stat(stats, "今日流量", "%02d" % game.daily_traffic(), "%s · %s" % [
-		Business.CAMPAIGNS[game.campaign].name, Business.PRICES[game.price].name
+	add_stat(stats, "知名度", "%d / 100" % game.awareness, "公众好感 %d · 今日客流 %d" % [
+		game.public_favor, game.daily_traffic()
 	], "trend", GREEN, GREEN_SOFT)
 	var forecast := game.forecast()
 	var venue_hint := "%s · %s / 天" % [power_text(float(game.venue().power_mw)), money(game.venue().rent)]
@@ -222,7 +222,7 @@ func add_orders(workspace: HBoxContainer) -> void:
 		var instructions := column(9)
 		inset.add_child(instructions)
 		instructions.add_child(words("今天还没有客流", 16, INK, true))
-		instructions.add_child(paragraph("可以先降价吸引客户，也可以选择一个广告档位带来订单。"))
+		instructions.add_child(paragraph("投放广告、降价，或腾出一张卡给潜在客户免费试用。"))
 		var marketing := action("选择获客策略", "primary")
 		marketing.pressed.connect(show_acquisition)
 		instructions.add_child(marketing)
@@ -244,6 +244,7 @@ func add_orders(workspace: HBoxContainer) -> void:
 
 func add_order(parent: VBoxContainer, order: Dictionary) -> void:
 	var kind := int(order.type)
+	var trial: bool = order.get("trial", false)
 	var assigned := game.assigned_slot(order.id) >= 0
 	var active: bool = not selected.is_empty() and selected.id == order.id
 	var card := action("", "plain")
@@ -253,7 +254,8 @@ func add_order(parent: VBoxContainer, order: Dictionary) -> void:
 	card.add_theme_stylebox_override("normal", surface_style(background, ORANGE if active else BORDER, 10))
 	card.add_theme_stylebox_override("hover", surface_style(Color("#fff5ed"), ORANGE, 10))
 	card.add_theme_stylebox_override("pressed", surface_style(ORANGE_SOFT, ORANGE, 10))
-	card.accessibility_name = "%s，%s，%s" % [order.title, TYPE_NAMES[kind], money(order.reward)]
+	var order_type: String = "免费试用" if trial else TYPE_NAMES[kind]
+	card.accessibility_name = "%s，%s，%s" % [order.title, order_type, money(order.reward)]
 	card.pressed.connect(pick_order.bind(order))
 	parent.add_child(card)
 	var spacing := margin(12, 12, 12, 12)
@@ -263,14 +265,16 @@ func add_order(parent: VBoxContainer, order: Dictionary) -> void:
 	spacing.add_child(details)
 	var tags := row(5)
 	details.add_child(tags)
-	tags.add_child(chip(TYPE_NAMES[kind], TYPE_COLORS[kind], TYPE_BACKGROUNDS[kind]))
+	tags.add_child(chip(order_type, TYPE_COLORS[kind], TYPE_BACKGROUNDS[kind]))
 	tags.add_child(spacer())
-	tags.add_child(words(money(order.reward), 15, GREEN, true))
+	tags.add_child(words("不收费" if trial else money(order.reward), 15, GREEN, true))
 	details.add_child(words(order.title, 17, INK, true))
 	var metadata := row(4)
 	details.add_child(metadata)
 	var criteria := "负载 %d  ·  质量 ≥ %d" % [order.work, order.requirement]
-	if kind == 2:
+	if trial:
+		criteria = "占用设备一天  ·  完成后提高知名度和公众好感"
+	elif kind == 2:
 		criteria = "%s  ·  %d 单位" % [Business.MODELS[order.requirement].name, order.work]
 	elif kind == 1:
 		criteria += "  ·  并发 %d" % order.parallel
@@ -444,7 +448,7 @@ func add_settlement(workspace: HBoxContainer) -> void:
 	reports.pressed.connect(show_history)
 	content.add_child(section_heading("当日调度", reports))
 	var info := panel(SOFT, BORDER, 9)
-	info.custom_minimum_size.y = 104
+	info.custom_minimum_size.y = 90
 	content.add_child(info)
 	var inset := margin(11, 9, 11, 9)
 	info.add_child(inset)
@@ -457,7 +461,9 @@ func add_settlement(workspace: HBoxContainer) -> void:
 		var type := int(selected.type)
 		detail.add_child(words(selected.title, 14, INK, true))
 		var rule := "单日吞吐至少 %d，质量至少 %d。" % [selected.work, selected.requirement]
-		if type == 2:
+		if selected.get("trial", false):
+			rule = "用一台显卡完成一天的试用，提升知名度和公众好感，不计入付费交付。"
+		elif type == 2:
 			rule = "基于 %s 微调，需额外 %d GB 显存，可跨天完成。" % [
 				Business.MODELS[selected.requirement].name, Business.TRAINING_VRAM
 			]
@@ -483,10 +489,13 @@ func add_settlement(workspace: HBoxContainer) -> void:
 		["电费 · %d kWh" % forecast.kwh, forecast.energy],
 		["机房维护" if game.location == Business.Site.OWNED else "场地租金", forecast.site],
 		["广告投放", forecast.ads],
+		["固定运营费", forecast.overhead],
 		["贷款日息", forecast.interest],
 	]:
 		var expense := int(line[1])
 		ledger_pair(ledger, line[0], signed_money(-expense), ORANGE if expense else MUTED)
+	if int(forecast.boost) > 0:
+		ledger_pair(ledger, "水军投放", signed_money(-int(forecast.boost)), ORANGE)
 	ledger.add_child(horizontal_rule())
 	ledger_pair(ledger, "预计净收益", signed_money(forecast.net), delta_color(forecast.net), true)
 	if not game.history.is_empty():
@@ -497,7 +506,10 @@ func add_settlement(workspace: HBoxContainer) -> void:
 	content.add_child(spacer(true))
 	var status := ""
 	var status_color := MUTED
-	if not message.is_empty():
+	if not game.finished and game.cash + int(forecast.net) <= 0:
+		status = "按当前计划结算会耗尽现金，本轮将结束。"
+		status_color = ORANGE
+	elif not message.is_empty():
 		status = message
 		status_color = ORANGE if message_is_error else GREEN
 	elif game.finished:
@@ -526,18 +538,18 @@ func add_footer(body: VBoxContainer) -> void:
 	body.add_child(footer)
 	footer.add_child(words("模拟市场 · 金额与性能均为游戏数值", 11, MUTED))
 	footer.add_child(spacer())
-	footer.add_child(words("净资产进度", 11, MUTED))
+	var survived_days := game.history.size() - (1 if game.end_reason == "insolvent" or game.end_reason == "evicted" else 0)
+	footer.add_child(words("已撑过 %d / %d 天" % [survived_days, Business.MAX_DAY], 11, MUTED))
 	var meter := ProgressBar.new()
 	meter.show_percentage = false
 	meter.custom_minimum_size = Vector2(96, 5)
 	meter.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	meter.min_value = Business.STARTING_CASH
-	meter.max_value = Business.TARGET_CASH
-	meter.value = game.net_worth()
+	meter.max_value = Business.MAX_DAY
+	meter.value = survived_days
 	meter.add_theme_stylebox_override("background", surface_style(BORDER, Color.TRANSPARENT, 3))
 	meter.add_theme_stylebox_override("fill", surface_style(ORANGE, Color.TRANSPARENT, 3))
 	footer.add_child(meter)
-	var percent := clampi(roundi(100.0 * (game.net_worth() - Business.STARTING_CASH) / (Business.TARGET_CASH - Business.STARTING_CASH)), 0, 100)
+	var percent := roundi(100.0 * survived_days / Business.MAX_DAY)
 	footer.add_child(words("%d%%" % percent, 11, ORANGE, true))
 
 
@@ -584,6 +596,8 @@ func close_day() -> void:
 	selected = {}
 	message_is_error = int(report.net) < 0
 	message = "第 %d 天结算 · %d 单交付 · %s" % [report.day, report.completed, signed_money(report.net)]
+	if int(report.trials) > 0:
+		message += " · 试用完成"
 	if report.get("facility_opened", false):
 		message = "自建机房已投运。可签分区租约，也可保留全量自营吞吐。"
 		message_is_error = false
@@ -633,12 +647,20 @@ func release_hardware(slot: int) -> void:
 
 
 func show_acquisition() -> void:
-	var content := open_dialog("获客策略", 504)
-	content.add_child(paragraph("已交付订单会带来转介绍。广告当天生效，结算后结束。降价会增加客流，但也压低新单报价。"))
-	content.add_child(words("广告投放 · 今日流量 %d" % game.daily_traffic(), 14, INK, true))
+	var content := open_dialog("获客策略", 562)
+	var reputation: Dictionary = game.forecast().marketing
+	content.add_child(words("知名度 %d → %d   ·   公众好感 %d → %d" % [
+		game.awareness, reputation.awareness, game.public_favor, reputation.favor
+	], 15, INK, true))
+	content.add_child(paragraph("结算预估 · 自然流量 %d · 投放压力 %d → %d。连续重投会消耗公众好感，暂停投放后压力逐日下降。" % [
+		game.organic_traffic(), game.ad_pressure, reputation.pressure
+	], 12, ORANGE if int(reputation.pressure) > 8 else MUTED))
+	content.add_child(words("广告投放 · 今日客流 %d" % game.daily_traffic(), 14, INK, true))
 	for index in range(Business.CAMPAIGNS.size()):
 		var offer: Dictionary = Business.CAMPAIGNS[index]
-		var label := "%s    %s / 天    客流 +%d" % [offer.name, money(offer.cost), offer.traffic]
+		var label := "%s    %s / 天    客流 +%d    知名度 +%d" % [
+			offer.name, money(offer.cost), offer.traffic, offer.awareness
+		]
 		var button := dialog_choice(content, label, game.campaign == index)
 		button.disabled = game.finished or game.campaign == index
 		button.pressed.connect(apply_market.bind(true, index))
@@ -652,14 +674,38 @@ func show_acquisition() -> void:
 		button.disabled = game.finished or game.price == index
 		button.pressed.connect(apply_market.bind(false, index))
 		prices.add_child(button)
+	content.add_child(paragraph("标准价和适度降价能建立公众好感。更深的折扣会带来更多曝光，也会压低新订单报价。", 12))
+	var options := row(6)
+	content.add_child(options)
+	var trial := action("取消免费试用" if game.trial_offered else "开放免费试用", "soft" if game.trial_offered else "default")
+	trial.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	trial.pressed.connect(apply_optional_promotion.bind(false))
+	options.add_child(trial)
+	var boost := action("取消水军投放" if game.boosting else "购买水军  " + money(Business.BOOST_COST), "soft" if game.boosting else "default")
+	boost.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	boost.pressed.connect(apply_optional_promotion.bind(true))
+	options.add_child(boost)
+	content.add_child(paragraph("试用交付后才加知名度和好感，会占一张卡。水军带来短期客流与曝光，也会损伤好感。", 12))
 
 
 func apply_market(advertising: bool, index: int) -> void:
 	var issue := game.set_campaign(index) if advertising else game.set_price(index)
+	finish_market_change(issue, "市场已刷新，当前客流 %d。" % game.daily_traffic())
+
+
+func apply_optional_promotion(use_boost: bool) -> void:
+	var issue := game.set_boosting(not game.boosting) if use_boost else game.set_trial(not game.trial_offered)
+	var hint := "水军已安排，按今晚账单收费。" if game.boosting else "已取消水军投放。"
+	if not use_boost:
+		hint = "免费试用名额已上架，请给它派一张卡。" if game.trial_offered else "已关闭免费试用。"
+	finish_market_change(issue, hint)
+
+
+func finish_market_change(issue: String, hint: String) -> void:
 	if issue.is_empty():
 		selected = {}
 	close_dialog()
-	update_status(issue, "市场已刷新，当前流量 %d。" % game.daily_traffic())
+	update_status(issue, hint)
 
 
 func show_locations() -> void:
@@ -811,11 +857,11 @@ func dialog_choice(parent: VBoxContainer, label: String, chosen: bool) -> Button
 
 func show_help() -> void:
 	var content := open_dialog("玩法说明", 505)
-	content.add_child(paragraph("开局现金 20 万。第 %d 天结束时，净资产达到 %s 并完成至少一个微调项目即可获胜。" % [
-		Business.MAX_DAY, money(Business.TARGET_CASH)
+	content.add_child(paragraph("开局现金 20 万。连续 %d 天结算后现金都大于 ¥0 即可过关，每天有 %s 固定运营费。" % [
+		Business.MAX_DAY, money(Business.OPERATING_COST)
 	]))
-	help_step(content, "1", "让客户找到你", "开局只能租赁算力。用降价或广告拿首批订单，交付后客户会带来转介绍。")
-	help_step(content, "2", "控制居家噪音", "家中每天只付电费和设备租金。静音会降低噪音和吞吐，邻里好感降到 20 就会被要求搬离。")
+	help_step(content, "1", "让客户找到你", "付费投放和降价能增加知名度。交付免费试用也会积累口碑，过度投放和买水军会伤害公众好感。")
+	help_step(content, "2", "控制居家噪音", "家中免场租，仍有电费、设备租金与固定运营费。静音会降低噪音和吞吐，邻里好感降到 20 就会被要求搬离。")
 	help_step(content, "3", "签约扩张", "累计 2 单后可部署模型。入住共享机房并累计 4 单后开放并发服务，园区签约容量超过 1 GW 后开放微调。")
 	help_step(content, "4", "扩大机房", "整租机房可提高吞吐。锁定至少 16 GW 后可自建，再决定把多少容量出租。")
 	var start := action("开始运营", "primary")
@@ -855,23 +901,33 @@ func show_history() -> void:
 	var content := open_dialog("账单记录", 469)
 	if game.history.is_empty():
 		content.add_child(paragraph("结算第一天后，账单会出现在这里。"))
-	for report in game.history:
+		return
+	var journal := ScrollContainer.new()
+	journal.custom_minimum_size.y = mini(510, game.history.size() * 32)
+	journal.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	content.add_child(journal)
+	var entries := column(8)
+	entries.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	journal.add_child(entries)
+	for index in range(game.history.size() - 1, -1, -1):
+		var report := game.history[index]
 		var hint := "第 %d 天  ·  %d 单交付  ·  支出 %s" % [report.day, report.completed, money(report.costs)]
-		ledger_pair(content, hint, signed_money(report.net), delta_color(report.net), true)
+		ledger_pair(entries, hint, signed_money(report.net), delta_color(report.net), true)
 
 
 func show_results() -> void:
 	var won := game.won()
-	var title := "目标已达成" if won else "本轮经营结束"
+	var title := "撑过了 %d 天" % Business.MAX_DAY if won else "本轮经营结束"
 	if game.end_reason == "evicted":
 		title = "你被要求搬离"
 	elif game.end_reason == "insolvent":
 		title = "现金周转失败"
 	var content := open_dialog(title, 460)
-	content.add_child(words("净资产 " + money(game.net_worth()), 29, GREEN if won else INK, true))
-	content.add_child(paragraph("已交付 %d 单，完成 %d 个微调项目。剩余贷款 %s。" % [
-		game.delivered, game.trained, money(game.debt)
+	content.add_child(words("剩余现金 " + money(game.cash), 29, GREEN if won else INK, true))
+	content.add_child(paragraph("净资产 %s，已交付 %d 单，完成 %d 个微调项目。剩余贷款 %s。" % [
+		money(game.net_worth()), game.delivered, game.trained, money(game.debt)
 	]))
+	content.add_child(paragraph("知名度 %d / 100 · 公众好感 %d / 100" % [game.awareness, game.public_favor]))
 	if game.property_value() > 0:
 		content.add_child(paragraph("自有机房账面价值 %s，累计分区租金 %s。" % [
 			money(game.property_value()), money(game.tenant_total)
@@ -879,7 +935,7 @@ func show_results() -> void:
 	if game.end_reason == "evicted":
 		content.add_child(paragraph("邻里好感降到 %d。下轮可以开静音、少租设备或提前搬进机房。" % game.neighbors))
 	elif not won:
-		content.add_child(paragraph("目标为 %s 净资产和至少 1 次微调交付。" % money(Business.TARGET_CASH)))
+		content.add_child(paragraph("第 %d 天现金耗尽。连续 %d 天现金为正才能过关。" % [game.day, Business.MAX_DAY]))
 	var again := action("再玩一局", "primary")
 	again.pressed.connect(start_again)
 	content.add_child(again)

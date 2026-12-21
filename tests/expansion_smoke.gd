@@ -74,8 +74,10 @@ func _initialize() -> void:
 	eviction.settle()
 	expect(eviction.finished and eviction.end_reason == "evicted", "Noise can end the run")
 	expect(eviction.settle().is_empty(), "A finished run cannot settle again")
+	verify_marketing()
+	verify_survival()
 	if failures == 0:
-		print("Expansion smoke test passed.")
+		print("Business simulation smoke test passed.")
 	quit(1 if failures > 0 else 0)
 
 
@@ -117,12 +119,12 @@ func verify_facility_growth(game: Business) -> void:
 	game.settle()
 	expect(game.tenant_total == 90_000 and game.tenant_days == 0, "Three-day lease collects exactly three payments")
 	expect(game.capacity(0) == own_capacity and game.forecast().facility_income == 0, "Expired lease releases capacity and stops billing")
-	expect(game.sign_tenant(2).is_empty(), "A four-day lease can cover the final four days")
+	expect(game.sign_tenant(2).is_empty(), "Additional property income can fund the longer run")
 	for slot in range(Business.HARDWARE.size()):
 		expect(game.release(slot).is_empty(), "A property operator can stop GPU rental before the final stretch")
 	while not game.finished:
 		game.settle()
-	expect(game.tenant_total == 274_000 and game.won(), "The full game can be won by expanding and collecting property rent")
+	expect(game.tenant_total == 274_000 and game.day == 30 and game.won(), "The full game can be won by expanding and collecting property rent")
 
 	var whole_lease := Business.new()
 	whole_lease.location = Business.Site.PARK
@@ -132,6 +134,58 @@ func verify_facility_growth(game: Business) -> void:
 	expect(whole_lease.sign_location(Business.Site.FULL).is_empty(), "Whole facility can be rented directly")
 	expect(whole_lease.project_power_mw() == 16_000.0 and whole_lease.capacity(0) > earlier_capacity, "Full lease raises the power allocation and job capacity")
 	expect(whole_lease.forecast().site == 28_000 and not whole_lease.sign_tenant(0).is_empty(), "Rented property bills full rent and cannot be sublet")
+
+
+func verify_marketing() -> void:
+	var marketing := Business.new()
+	expect(marketing.set_price(1).is_empty(), "A moderate discount can attract the first customers")
+	var discount := marketing.settle()
+	expect(discount.marketing.awareness == 2 and discount.marketing.favor == 53, "A moderate price builds awareness and favor")
+	expect(marketing.set_price(0).is_empty() and marketing.set_campaign(3).is_empty(), "Set regular pricing and a large campaign")
+	marketing.settle()
+	var favor_before := marketing.public_favor
+	expect(marketing.set_campaign(3).is_empty(), "Schedule a second consecutive large campaign")
+	marketing.settle()
+	expect(marketing.awareness == 20 and marketing.public_favor < favor_before, "Heavy repeat campaigns add awareness at a public cost")
+	var pressure_before := marketing.ad_pressure
+	marketing.settle()
+	expect(marketing.ad_pressure < pressure_before, "Pausing campaigns lowers pressure")
+	expect(marketing.set_boosting(true).is_empty() and marketing.daily_traffic() >= Business.BOOST_TRAFFIC, "Buying fake traffic adds visits")
+	var boosted := marketing.forecast()
+	expect(boosted.boost == Business.BOOST_COST and boosted.marketing.favor < marketing.public_favor, "Fake attention costs money and harms public favor")
+	marketing.settle()
+	expect(not marketing.boosting and marketing.forecast().boost == 0, "Fake attention is billed for one day only")
+
+	var trial := Business.new()
+	expect(trial.set_trial(true).is_empty() and trial.orders().size() == 1, "A trial can be launched without existing traffic")
+	expect(trial.forecast().marketing.awareness == 0, "Posting a trial alone earns no awareness")
+	expect(trial.lease(0).is_empty(), "Rent a card to serve the trial")
+	place(trial, 0, 0)
+	var trial_result := trial.settle()
+	expect(trial_result.trials == 1 and trial_result.revenue == 0 and trial.delivered == 0, "A trial consumes GPU capacity without counting as a paid order")
+	expect(trial.awareness == 8 and trial.public_favor == 58 and not trial.trial_offered, "A completed trial builds awareness and public favor")
+	trial.awareness = 60
+	trial.public_favor = 20
+	var low_traffic := trial.organic_traffic()
+	trial.public_favor = 80
+	expect(trial.organic_traffic() > low_traffic, "Public favor improves conversion of known organic interest")
+
+
+func verify_survival() -> void:
+	var idle := Business.new()
+	while not idle.finished:
+		idle.settle()
+	expect(idle.end_reason == "insolvent" and idle.day < Business.MAX_DAY, "Daily overhead prevents an idle run from winning")
+	var final := Business.new()
+	final.day = Business.MAX_DAY
+	final.cash = Business.OPERATING_COST + 1
+	final.settle()
+	expect(final.won() and final.cash == 1 and final.trained == 0, "A positive cash balance wins on day 30 without extra milestones")
+	var zero := Business.new()
+	zero.day = Business.MAX_DAY
+	zero.cash = Business.OPERATING_COST
+	zero.settle()
+	expect(zero.cash == 0 and not zero.won() and zero.end_reason == "insolvent", "Zero cash loses even on the last day")
 
 
 func place(game: Business, slot: int, offer: int) -> void:

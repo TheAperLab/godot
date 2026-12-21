@@ -1,8 +1,10 @@
 extends RefCounted
 
 const STARTING_CASH := 200_000
-const TARGET_CASH := 450_000
-const MAX_DAY := 16
+const MAX_DAY := 30
+const OPERATING_COST := 7_000
+const BOOST_COST := 4_500
+const BOOST_TRAFFIC := 3
 const TRAINING_VRAM := 16
 const TRAINING_GATE_MW := 1_000
 const BUILD_POWER_MW := 16_000
@@ -45,16 +47,16 @@ const TENANCIES := [
 ]
 
 const CAMPAIGNS := [
-	{"name": "暂停推广", "cost": 0, "traffic": 0},
-	{"name": "社区投放", "cost": 2_000, "traffic": 3},
-	{"name": "搜索推广", "cost": 6_000, "traffic": 6},
-	{"name": "全渠道推广", "cost": 12_000, "traffic": 10},
+	{"name": "暂停推广", "cost": 0, "traffic": 0, "awareness": 0, "pressure": 0},
+	{"name": "社区投放", "cost": 2_000, "traffic": 3, "awareness": 2, "pressure": 2},
+	{"name": "搜索推广", "cost": 6_000, "traffic": 6, "awareness": 5, "pressure": 4},
+	{"name": "全渠道推广", "cost": 12_000, "traffic": 10, "awareness": 9, "pressure": 7},
 ]
 
 const PRICES := [
-	{"name": "标准价", "discount": 0, "traffic": 0},
-	{"name": "降价 15%", "discount": 15, "traffic": 2},
-	{"name": "降价 30%", "discount": 30, "traffic": 4},
+	{"name": "标准价", "discount": 0, "traffic": 0, "awareness": 0, "favor": 1},
+	{"name": "降价 15%", "discount": 15, "traffic": 2, "awareness": 2, "favor": 3},
+	{"name": "降价 30%", "discount": 30, "traffic": 4, "awareness": 4, "favor": 1},
 ]
 
 # Each row specifies the customer, load, quality or base model, reward, and optional concurrency.
@@ -106,6 +108,11 @@ var tenant_days := 0
 var tenant_total := 0
 var campaign := 0
 var price := 0
+var awareness := 0
+var public_favor := 50
+var ad_pressure := 0
+var boosting := false
+var trial_offered := false
 var neighbors := 100
 var quiet := false
 var finished := false
@@ -125,16 +132,21 @@ func property_value() -> int:
 
 
 func won() -> bool:
-	return end_reason == "complete" and net_worth() >= TARGET_CASH and trained > 0
+	return end_reason == "complete"
 
 
 func venue() -> Dictionary:
 	return LOCATIONS[location]
 
 
-func daily_traffic() -> int:
+func organic_traffic() -> int:
 	var referrals := mini(6, floori(delivered / 2.0))
-	return referrals + int(CAMPAIGNS[campaign].traffic) + int(PRICES[price].traffic)
+	var potential := referrals + floori(awareness / 12.0)
+	return roundi(potential * (0.45 + public_favor / 100.0))
+
+
+func daily_traffic() -> int:
+	return organic_traffic() + int(CAMPAIGNS[campaign].traffic) + int(PRICES[price].traffic) + (BOOST_TRAFFIC if boosting else 0)
 
 
 func service_open(service: int) -> bool:
@@ -153,6 +165,11 @@ func orders() -> Array[Dictionary]:
 	var offers: Array[Dictionary] = []
 	if finished:
 		return offers
+	if trial_offered:
+		offers.append({
+			"id": "%d-trial" % day, "day": day, "title": "开放算力试用", "type": Service.RENTAL,
+			"work": 35, "requirement": 0, "reward": 0, "parallel": 0, "trial": true,
+		})
 	var types: Array[int] = [Service.RENTAL, Service.RENTAL, Service.RENTAL]
 	if service_open(Service.SINGLE):
 		types.assign([Service.SINGLE, Service.RENTAL, Service.SINGLE])
@@ -200,6 +217,32 @@ func set_price(index: int) -> String:
 		return "今天已有新订单派发，撤单或结算后可改价。"
 	price = index
 	return ""
+
+
+func set_boosting(enabled: bool) -> String:
+	if market_locked():
+		return "请在派单前调整水军投放。"
+	if enabled and not boosting and cash < int(forecast().costs) + BOOST_COST:
+		return "现金不足以支付水军费用和今天的开支。"
+	boosting = enabled
+	return ""
+
+
+func set_trial(enabled: bool) -> String:
+	if market_locked():
+		return "请在派单前调整免费试用安排。"
+	trial_offered = enabled
+	return ""
+
+
+func marketing_forecast(trials_completed: int) -> Dictionary:
+	var ad: Dictionary = CAMPAIGNS[campaign]
+	var pricing: Dictionary = PRICES[price]
+	var exposure := int(ad.awareness) + int(pricing.awareness) + (6 if boosting else 0) + trials_completed * 8
+	var pressure := mini(20, maxi(0, ad_pressure - 3) + int(ad.pressure) + (4 if boosting else 0))
+	var favor := int(pricing.favor) if daily_traffic() > 0 else 0
+	favor += trials_completed * 8 - (8 if boosting else 0) - maxi(0, pressure - 8) * 2
+	return {"awareness": mini(100, awareness + exposure), "favor": clampi(public_favor + favor, 0, 100), "pressure": pressure}
 
 
 func sign_location(index: int) -> String:
@@ -462,31 +505,38 @@ func forecast() -> Dictionary:
 	var revenue := 0
 	var completed := 0
 	var training := 0
+	var trials := 0
 	var facility_income := 0
-	var costs := {"hardware": 0, "energy": 0, "site": 0, "ads": 0, "interest": 0}
+	var costs := {"hardware": 0, "energy": 0, "site": 0, "ads": 0, "boost": 0, "interest": 0, "overhead": 0}
 	var use := utilities()
 	if not finished:
 		facility_income = int(tenant_contract().get("daily", 0))
 		for slot in range(jobs.size()):
 			var job := jobs[slot]
 			if not job.is_empty() and int(job.remaining) <= capacity(slot, int(job.order.type)):
-				revenue += int(job.order.reward)
-				completed += 1
-				if int(job.order.type) == Service.TRAINING:
-					training += 1
+				if job.order.get("trial", false):
+					trials += 1
+				else:
+					revenue += int(job.order.reward)
+					completed += 1
+					if int(job.order.type) == Service.TRAINING:
+						training += 1
 		costs.hardware = rent_total()
 		costs.energy = use.energy
 		costs.site = venue().rent
 		costs.ads = CAMPAIGNS[campaign].cost
+		costs.boost = BOOST_COST if boosting else 0
 		costs.interest = ceili(debt * INTEREST_RATE)
+		costs.overhead = OPERATING_COST
 	var total := 0
 	for cost in costs.values():
 		total += int(cost)
 	return {
 		"revenue": revenue + facility_income, "facility_income": facility_income, "costs": total,
-		"net": revenue + facility_income - total, "completed": completed,
+		"net": revenue + facility_income - total, "completed": completed, "trials": trials,
 		"training": training, "hardware": costs.hardware, "energy": costs.energy,
 		"site": costs.site, "ads": costs.ads, "interest": costs.interest,
+		"boost": costs.boost, "overhead": costs.overhead, "marketing": marketing_forecast(trials),
 		"noise": use.noise, "goodwill": use.goodwill, "kwh": use.kwh,
 	}
 
@@ -503,7 +553,8 @@ func settle() -> Dictionary:
 			continue
 		job.remaining = maxi(0, int(job.remaining) - capacity(slot, int(job.order.type)))
 		if int(job.remaining) == 0:
-			results.append({"title": job.order.title, "text": "已交付", "paid": true})
+			var trial: bool = job.order.get("trial", false)
+			results.append({"title": job.order.title, "text": "试用完成" if trial else "已交付", "paid": not trial})
 			jobs[slot] = {}
 		else:
 			job.started = true
@@ -518,13 +569,18 @@ func settle() -> Dictionary:
 			tenant_index = -1
 	delivered += int(report.completed)
 	trained += int(report.training)
+	awareness = int(report.marketing.awareness)
+	public_favor = int(report.marketing.favor)
+	ad_pressure = int(report.marketing.pressure)
 	neighbors = clampi(neighbors + int(report.goodwill), 0, 100)
 	history.append(report)
 	campaign = 0
-	if location == 0 and neighbors <= EVICTION_THRESHOLD:
-		end_reason = "evicted"
-	elif cash < 0:
+	boosting = false
+	trial_offered = false
+	if cash <= 0:
 		end_reason = "insolvent"
+	elif location == 0 and neighbors <= EVICTION_THRESHOLD:
+		end_reason = "evicted"
 	elif day == MAX_DAY:
 		end_reason = "complete"
 	finished = not end_reason.is_empty()
