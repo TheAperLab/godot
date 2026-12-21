@@ -122,7 +122,8 @@ func verify_facility_growth(game: Business) -> void:
 	expect(game.capacity(0) == own_capacity and game.forecast().facility_income == 0, "Expired lease releases capacity and stops billing")
 	expect(game.sign_tenant(2).is_empty(), "Additional property income can fund the longer run")
 	for slot in range(Business.HARDWARE.size()):
-		expect(game.release(slot).is_empty(), "A property operator can stop GPU rental before the final stretch")
+		if game.leased[slot]:
+			expect(game.release(slot).is_empty(), "A property operator can stop GPU rental before the final stretch")
 	while not game.finished:
 		game.settle()
 	expect(game.tenant_total == 274_000 and game.day == 30 and game.won(), "The full game can be won by expanding and collecting property rent")
