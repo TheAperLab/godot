@@ -25,6 +25,8 @@ const NAV := Color("#29463c")
 const NAV_INK := Color("#f9efce")
 const NAV_HOVER := Color("#466757")
 
+enum Tutorial { OFF, CABINET, DEVICE, ACQUISITION, ORDER, DISPATCH, ADVANCE }
+
 var game := Business.new()
 var selected: Dictionary = {}
 var message := ""
@@ -33,6 +35,8 @@ var screen: VBoxContainer
 var modal: ColorRect
 var dialog_dismissible := true
 var save_failed := false
+var intro_pending := false
+var tutorial_enabled := false
 var yard_view: YardView
 var focused_slot := 0
 var normal_font: Font
@@ -80,9 +84,12 @@ func render() -> void:
 	add_hud(overlay_column)
 	overlay_column.add_child(spacer(true))
 	add_scene_notice(overlay_column)
+	var step := tutorial_step()
+	if step != Tutorial.OFF:
+		add_tutorial_hint(overlay_column, step)
 	ignore_mouse(overlay)
 
-	add_toolbar()
+	add_toolbar(step)
 
 
 func add_hud(overlay: VBoxContainer) -> void:
@@ -160,7 +167,7 @@ func add_scene_notice(overlay: VBoxContainer) -> void:
 		elif game.location == Business.Site.HOME and game.neighbors + int(forecast.goodwill) <= Business.EVICTION_THRESHOLD:
 			text = "今天运营结束后将触发驱逐。请减轻噪音或搬入机房。"
 			ink = ORANGE
-		elif text.is_empty() and game.racks.is_empty():
+		elif text.is_empty() and game.racks.is_empty() and not tutorial_enabled:
 			text = "点地面的 + 或底栏的机柜，购买第一台机柜"
 		elif text.is_empty() and game.auto_dispatch and game.crew_orders_left() > 0:
 			text = "运维将在今天结束前补派最多 %d 单" % game.crew_orders_left()
@@ -174,7 +181,47 @@ func add_scene_notice(overlay: VBoxContainer) -> void:
 	inset.add_child(words(text, 14, ink, true))
 
 
-func add_toolbar() -> void:
+func tutorial_step() -> Tutorial:
+	if not tutorial_enabled or intro_pending or game.finished or game.awaiting_next_chapter() or game.delivered > 0:
+		return Tutorial.OFF
+	if game.racks.is_empty():
+		return Tutorial.CABINET
+	if game.active_slots() == 0:
+		return Tutorial.DEVICE
+	for job in game.jobs:
+		if not job.is_empty():
+			return Tutorial.ADVANCE
+	if not selected.is_empty() and not selected.get("trial", false):
+		for slot in range(Business.HARDWARE.size()):
+			if game.assignment_issue(slot, selected).is_empty():
+				return Tutorial.DISPATCH
+	for offer in game.orders():
+		if not offer.get("trial", false):
+			return Tutorial.ORDER
+	return Tutorial.ACQUISITION
+
+
+func add_tutorial_hint(overlay: VBoxContainer, step: Tutorial) -> void:
+	var hints := [
+		"", "点底栏的「机柜」，买下第一台机柜。",
+		"打开「设备」里的显卡市场，选 A100 80GB，再点「先租用」。",
+		"打开「获客」，选择「社区投放」让订单上架。",
+		"打开「订单」，选一张设备能处理的算力租赁单。",
+		"点亮起的机柜，再点「派单」。",
+		"点「结束第 %d 天」，让机柜处理订单。" % game.day_of_month(),
+	]
+	var notice := panel(GREEN_SOFT, GREEN, 4)
+	notice.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	overlay.add_child(notice)
+	var inset := margin(12, 6, 13, 6)
+	notice.add_child(inset)
+	var line := row(9)
+	inset.add_child(line)
+	line.add_child(chip("新手引导 %d / 6" % step, NAV_INK, GREEN))
+	line.add_child(words(hints[step], 14, INK, true))
+
+
+func add_toolbar(step: Tutorial) -> void:
 	var bar := panel(NAV, NAV_HOVER, 0)
 	screen.add_child(bar)
 	var inset := margin(20, 10, 20, 12)
@@ -183,10 +230,10 @@ func add_toolbar() -> void:
 	inset.add_child(buttons)
 	var orders := str(game.orders().size())
 	var locked := game.finished or game.awaiting_next_chapter()
-	add_toolbar_button(buttons, "订单 %s" % orders, "mail", show_orders, locked)
-	add_toolbar_button(buttons, "机柜", "rack", show_rack_shop, locked)
-	add_toolbar_button(buttons, "设备", "device", show_devices, game.awaiting_next_chapter())
-	add_toolbar_button(buttons, "获客", "trend", show_acquisition, locked)
+	add_toolbar_button(buttons, "订单 %s" % orders, "mail", show_orders, locked, step == Tutorial.ORDER)
+	add_toolbar_button(buttons, "机柜", "rack", show_rack_shop, locked, step == Tutorial.CABINET)
+	add_toolbar_button(buttons, "设备", "device", show_devices, game.awaiting_next_chapter(), step == Tutorial.DEVICE)
+	add_toolbar_button(buttons, "获客", "trend", show_acquisition, locked, step == Tutorial.ACQUISITION)
 	add_toolbar_button(buttons, "场地", "site", show_locations, locked)
 	add_toolbar_button(buttons, "账本", "contract", show_ledger)
 	add_toolbar_button(buttons, "菜单", "menu", show_menu)
@@ -200,15 +247,15 @@ func add_toolbar() -> void:
 		next_action = show_chapter_end
 	elif game.day_of_month() == Business.DAYS_PER_MONTH:
 		next_label = "月末结算  →"
-	var advance := action(next_label, "advance")
+	var advance := action(next_label, "guide" if step == Tutorial.ADVANCE else "advance")
 	advance.custom_minimum_size = Vector2(212, 58)
 	advance.add_theme_font_size_override("font_size", 18)
 	advance.pressed.connect(next_action)
 	buttons.add_child(advance)
 
 
-func add_toolbar_button(parent: HBoxContainer, title: String, symbol: String, callback: Callable, disabled := false) -> void:
-	var button := action("", "nav")
+func add_toolbar_button(parent: HBoxContainer, title: String, symbol: String, callback: Callable, disabled := false, guided := false) -> void:
+	var button := action("", "guide" if guided else "nav")
 	button.custom_minimum_size.y = 58
 	button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	button.accessibility_name = title
@@ -219,8 +266,9 @@ func add_toolbar_button(parent: HBoxContainer, title: String, symbol: String, ca
 	contents.alignment = BoxContainer.ALIGNMENT_CENTER
 	button.add_child(contents)
 	contents.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	var ink := Color("#a4b6a7") if disabled else NAV_INK
-	contents.add_child(glyph(symbol, Color("#f4d690") if not disabled else ink, Color.TRANSPARENT, 35))
+	var ink := INK if guided else Color("#a4b6a7") if disabled else NAV_INK
+	var icon_ink := Color("#f4d690") if not guided and not disabled else ink
+	contents.add_child(glyph(symbol, icon_ink, Color.TRANSPARENT, 35))
 	contents.add_child(words(title, 16, ink, true))
 	ignore_mouse(contents)
 
@@ -512,6 +560,20 @@ func show_menu() -> void:
 	var help := action("玩法说明", "default")
 	help.pressed.connect(show_help)
 	content.add_child(help)
+	if tutorial_enabled:
+		var skip := action("跳过新手引导", "plain")
+		skip.pressed.connect(finish_intro.bind(false))
+		content.add_child(skip)
+	var storage := row(7)
+	content.add_child(storage)
+	var save := action("手动存档", "default")
+	save.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	save.pressed.connect(show_save_slots.bind(true))
+	storage.add_child(save)
+	var load := action("读档", "default")
+	load.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	load.pressed.connect(show_save_slots.bind(false))
+	storage.add_child(load)
 	var title := action("返回标题", "default")
 	title.pressed.connect(return_to_title)
 	content.add_child(title)
@@ -552,6 +614,7 @@ func pick_order(order: Dictionary) -> void:
 		focused_slot = slot
 		message = "订单已派给 %s。" % Business.HARDWARE[slot].name
 	message_is_error = false
+	autosave()
 	render()
 
 
@@ -607,12 +670,28 @@ func close_day() -> void:
 	if report.get("facility_opened", false):
 		message = "自建机房已投运。可签分区租约，也可保留全量自营吞吐。"
 		message_is_error = false
+	var first_delivery := tutorial_enabled and game.delivered > 0
+	if first_delivery:
+		tutorial_enabled = false
 	autosave()
 	render()
 	if game.finished:
 		show_results()
 	elif game.awaiting_next_chapter():
 		show_chapter_end()
+	elif first_delivery:
+		show_first_delivery()
+
+
+func show_first_delivery() -> void:
+	var content := open_dialog("首单已交付", 460)
+	content.add_child(paragraph("客户的费用已经记入账本。订单每天交付，收入和经营开支在月末统一收付。"))
+	var ledger := action("查看账本", "default")
+	ledger.pressed.connect(show_ledger)
+	content.add_child(ledger)
+	var onward := action("继续经营", "primary")
+	onward.pressed.connect(close_dialog)
+	content.add_child(onward)
 
 
 func show_chapter_end() -> void:
@@ -1055,8 +1134,15 @@ func help_step(parent: VBoxContainer, number: String, title: String, explanation
 	detail.add_child(paragraph(explanation, 12))
 
 
+func save_ui() -> Dictionary:
+	return {
+		"intro_pending": intro_pending, "tutorial_enabled": tutorial_enabled,
+		"selected_order": selected.get("id", ""), "focused_slot": focused_slot,
+	}
+
+
 func autosave() -> void:
-	save_failed = not SaveStore.write_game(game)
+	save_failed = not SaveStore.write_game(game, 0, save_ui())
 
 
 func return_to_title() -> void:
@@ -1076,32 +1162,134 @@ func show_title() -> void:
 	if saved_game != null:
 		var resume := action("继续游戏  →  第 %d 章 · 第 %d 天" % [saved_game.chapter(), saved_game.day_of_month()], "primary")
 		resume.custom_minimum_size.y = 50
-		resume.pressed.connect(continue_game.bind(saved_game))
+		resume.pressed.connect(continue_game.bind(saved))
 		content.add_child(resume)
 		resume.grab_focus()
 	elif saved.get("error", false):
-		content.add_child(paragraph("自动存档无法读取。开启新游戏会写入新的存档。", 12, ORANGE))
-	var start := action("新游戏", "primary" if saved.is_empty() else "default")
+		content.add_child(paragraph("自动存档无法读取。可以从手动存档继续游戏。", 12, ORANGE))
+	var choices := row(7)
+	content.add_child(choices)
+	var start := action("新游戏", "primary" if saved_game == null else "default")
 	start.custom_minimum_size.y = 45
+	start.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	if saved.is_empty():
 		start.pressed.connect(start_again)
 	else:
 		start.pressed.connect(show_reset.bind(true))
-	content.add_child(start)
+	choices.add_child(start)
+	var load := action("读档", "default")
+	load.custom_minimum_size.y = 45
+	load.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	load.pressed.connect(show_save_slots.bind(false, true))
+	choices.add_child(load)
 	if saved_game == null:
 		start.grab_focus()
 
 
-func continue_game(saved_game: Business) -> void:
+func show_save_slots(writing: bool, from_title := false, notice := "", issue := false) -> void:
+	var content := open_dialog("手动存档" if writing else "读档", 532, not from_title)
+	if not notice.is_empty():
+		content.add_child(paragraph(notice, 13, ORANGE if issue else GREEN))
+	if writing:
+		content.add_child(paragraph("选择一个位置保存当前进度。手动存档会保留到你主动覆盖。"))
+	for slot in range(1 if writing else 0, SaveStore.SLOT_COUNT + 1):
+		var saved := SaveStore.read_game(slot)
+		var title := "自动存档" if slot == 0 else "存档 %d" % slot
+		var entry := dialog_choice(content, title + "\n" + slot_summary(saved), false)
+		entry.custom_minimum_size.y = 58
+		entry.disabled = not writing and not saved.has("game")
+		if writing:
+			entry.pressed.connect(select_save_slot.bind(slot))
+		else:
+			entry.pressed.connect(select_load_slot.bind(slot, from_title))
+	var back := action("返回标题" if from_title else "返回菜单", "plain")
+	back.pressed.connect(show_title if from_title else show_menu)
+	content.add_child(back)
+	if from_title:
+		back.grab_focus()
+
+
+func slot_summary(saved: Dictionary) -> String:
+	var saved_game: Business = saved.get("game")
+	if saved_game == null:
+		return "无法读取" if saved.get("error", false) else "空"
+	var suffix := " · 月末待选场地" if saved_game.awaiting_next_chapter() else ""
+	return "第 %d 章 · 第 %d 天 · %s · %s%s" % [
+		saved_game.chapter(), saved_game.day_of_month(), saved_game.venue().name, money(saved_game.cash), suffix,
+	]
+
+
+func select_save_slot(slot: int) -> void:
+	var saved := SaveStore.read_game(slot)
+	if saved.is_empty():
+		write_manual_save(slot)
+		return
+	var content := open_dialog("覆盖存档 %d？" % slot, 502)
+	content.add_child(paragraph(slot_summary(saved)))
+	var overwrite := action("覆盖存档", "primary")
+	overwrite.pressed.connect(write_manual_save.bind(slot))
+	content.add_child(overwrite)
+	var back := action("返回", "default")
+	back.pressed.connect(show_save_slots.bind(true))
+	content.add_child(back)
+	back.grab_focus()
+
+
+func write_manual_save(slot: int) -> void:
+	var success := SaveStore.write_game(game, slot, save_ui())
+	show_save_slots(true, false, "已保存到存档 %d。" % slot if success else "存档写入失败，请检查存储权限。", not success)
+
+
+func select_load_slot(slot: int, from_title: bool) -> void:
+	var saved := SaveStore.read_game(slot)
+	if not saved.has("game"):
+		show_save_slots(false, from_title, "无法读取所选存档。", true)
+		return
+	if from_title and slot == 0:
+		continue_game(saved)
+		return
+	var content := open_dialog("确认读档", 502, not from_title)
+	content.add_child(paragraph(slot_summary(saved)))
+	content.add_child(paragraph("读取后，将从这份进度继续。后续自动存档也会接续这份进度。", 12))
+	var load := action("读取存档", "primary")
+	load.pressed.connect(load_slot.bind(slot, from_title))
+	content.add_child(load)
+	var back := action("返回", "default")
+	back.pressed.connect(show_save_slots.bind(false, from_title))
+	content.add_child(back)
+	back.grab_focus()
+
+
+func load_slot(slot: int, from_title: bool) -> void:
+	var saved := SaveStore.read_game(slot)
+	if not saved.has("game"):
+		show_save_slots(false, from_title, "无法读取所选存档。", true)
+		return
+	continue_game(saved, slot != 0)
+
+
+func continue_game(saved: Dictionary, from_manual := false) -> void:
 	close_dialog()
-	game = saved_game
+	game = saved.game
+	var ui: Dictionary = saved.get("ui", {})
+	intro_pending = ui.get("intro_pending") == true and game.day == 1 and not game.finished
+	tutorial_enabled = ui.get("tutorial_enabled") == true
+	var saved_slot: Variant = ui.get("focused_slot")
+	focused_slot = clampi(saved_slot, 0, Business.HARDWARE.size() - 1) if saved_slot is int else 0
 	selected = {}
-	focused_slot = 0
-	message = "已读取自动存档。"
+	for order in game.orders():
+		if order.id == ui.get("selected_order", ""):
+			selected = order
+			break
+	message = "已读取手动存档。" if from_manual else "已读取自动存档。"
 	message_is_error = false
 	save_failed = false
+	if from_manual:
+		autosave()
 	render()
-	if game.awaiting_next_chapter():
+	if intro_pending:
+		show_intro()
+	elif game.awaiting_next_chapter():
 		show_chapter_end()
 	elif game.finished:
 		show_results()
@@ -1127,6 +1315,35 @@ func start_again() -> void:
 	selected = {}
 	message = ""
 	message_is_error = false
+	intro_pending = true
+	tutorial_enabled = false
+	autosave()
+	render()
+	show_intro()
+
+
+func show_intro() -> void:
+	var content := open_dialog("前情提要", 540, false)
+	content.add_child(words("第一章 · 家中起步", 17, INK, true))
+	content.add_child(paragraph("附近的小团队想租用算力，预算却够不上大机房。你决定拿出 %s，从家里腾出两个机柜位，试着接下这些订单。" % money(Business.STARTING_CASH), 15))
+	content.add_child(paragraph("先交付第一单，再把生意撑过这个月。月底结算后，你可以留在家里，也可以租下托管机房。", 14))
+	var start := action("开始新手引导", "primary")
+	start.custom_minimum_size.y = 44
+	start.pressed.connect(finish_intro.bind(true))
+	content.add_child(start)
+	start.grab_focus()
+	var skip := action("跳过引导，直接开始", "default")
+	skip.pressed.connect(finish_intro.bind(false))
+	content.add_child(skip)
+
+
+func finish_intro(with_guide: bool) -> void:
+	intro_pending = false
+	tutorial_enabled = with_guide
+	close_dialog()
+	if not with_guide:
+		message = ""
+		message_is_error = false
 	autosave()
 	render()
 
@@ -1284,6 +1501,10 @@ func action(title: String, variant: String) -> Button:
 	var hover_fill := SOFT
 	var ink := INK
 	match variant:
+		"guide":
+			fill = GREEN_SOFT
+			border_color = Color("#acc37e")
+			hover_fill = Color("#e9efcf")
 		"primary":
 			fill = ORANGE
 			border_color = ORANGE
