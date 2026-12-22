@@ -2,8 +2,13 @@ extends RefCounted
 
 const STARTING_CASH := 200_000
 const DAYS_PER_MONTH := 30
-const CHAPTER_COUNT := 2
+const CHAPTER_COUNT := 3
 const MAX_DAY := DAYS_PER_MONTH * CHAPTER_COUNT
+const LONG_CONTRACT_FIRST_DAY := DAYS_PER_MONTH * 2 + 1
+const LONG_CONTRACT_DAYS := 20
+const LONG_CONTRACT_LAST_SIGN_DAY := LONG_CONTRACT_FIRST_DAY + DAYS_PER_MONTH - LONG_CONTRACT_DAYS
+const LONG_CONTRACT_RATE := 20_000
+const LONG_CONTRACT_WORK := 75
 const OPERATING_COST := 7_000
 const HOME_RACK_LIMIT := 2
 const RACK_PRICE := 8_000
@@ -21,13 +26,13 @@ const EVICTION_THRESHOLD := 20
 const CREDIT_LIMIT := 300_000
 const INTEREST_RATE := 0.006
 const CURRENT_MODEL := -2
-const BILL_FIELDS := ["revenue", "facility_income", "costs", "net", "hardware", "energy", "site", "ads", "interest", "boost", "overhead", "maintenance", "wages", "kwh"]
+const BILL_FIELDS := ["revenue", "facility_income", "long_contract_income", "costs", "net", "hardware", "energy", "site", "ads", "interest", "boost", "overhead", "maintenance", "wages", "kwh"]
 const SAVED_FIELDS := [
 	"day", "cash", "debt", "delivered", "trained", "location", "grid_reserved", "construction_days",
 	"tenant_index", "tenant_days", "tenant_total", "campaign", "price", "awareness", "public_favor",
 	"ad_pressure", "boosting", "trial_offered", "neighbors", "quiet", "finished", "end_reason",
 	"leased", "owned", "bought_on", "installed", "jobs", "racks", "history", "customers",
-	"month_closed", "crew", "crew_wages", "crew_dispatched", "auto_dispatch",
+	"month_closed", "crew", "crew_wages", "crew_dispatched", "auto_dispatch", "long_contract_slot", "long_contract_signed_day",
 ]
 
 enum Service { SINGLE, MULTI, TRAINING, RENTAL }
@@ -152,6 +157,8 @@ var crew := 0
 var crew_wages := 0
 var crew_dispatched := 0
 var auto_dispatch := false
+var long_contract_slot := -1
+var long_contract_signed_day := 0
 
 
 func _init() -> void:
@@ -171,9 +178,15 @@ func snapshot() -> Dictionary:
 
 
 func restore_snapshot(state: Dictionary) -> bool:
+	var legacy := not state.has("long_contract_slot") and not state.has("long_contract_signed_day")
+	if legacy:
+		long_contract_slot = -1
+		long_contract_signed_day = 0
 	for field in SAVED_FIELDS:
 		var value: Variant = state.get(field)
 		var original: Variant = get(field)
+		if legacy and field in ["long_contract_slot", "long_contract_signed_day"]:
+			continue
 		if typeof(value) != typeof(original):
 			return false
 		if original is Array:
@@ -183,6 +196,12 @@ func restore_snapshot(state: Dictionary) -> bool:
 			original.assign(value.duplicate(true))
 		else:
 			set(field, value.duplicate(true) if value is Dictionary else value)
+	if legacy:
+		if day >= LONG_CONTRACT_FIRST_DAY:
+			return false
+		if day == LONG_CONTRACT_FIRST_DAY - 1 and month_closed and cash > 0 and finished and end_reason == "complete":
+			finished = false
+			end_reason = ""
 	return valid_snapshot()
 
 
@@ -195,6 +214,8 @@ func valid_snapshot() -> bool:
 		return false
 	if not end_reason in ["", "insolvent", "evicted", "complete"] or finished != (not end_reason.is_empty()):
 		return false
+	if won() and (day != MAX_DAY or cash <= 0):
+		return false
 	if history.size() != (day if finished or month_closed else day - 1):
 		return false
 	if month_closed != (day_of_month() == DAYS_PER_MONTH and history.size() == day) or (day == MAX_DAY and awaiting_next_chapter()):
@@ -204,10 +225,20 @@ func valid_snapshot() -> bool:
 		if report.get("day") != index + 1 or not report.get("completed") is int:
 			return false
 		for field in BILL_FIELDS:
+			if field == "long_contract_income" and index + 1 < LONG_CONTRACT_FIRST_DAY and not report.has(field):
+				continue
 			if not report.get(field) is int:
 				return false
 	if racks.size() > rack_limit() or not valid_equipment():
 		return false
+	if long_contract_signed_day == 0:
+		if long_contract_slot != -1:
+			return false
+	else:
+		if long_contract_slot < 0 or long_contract_slot >= HARDWARE.size() or long_contract_signed_day < LONG_CONTRACT_FIRST_DAY or long_contract_signed_day > mini(day, LONG_CONTRACT_LAST_SIGN_DAY):
+			return false
+		if long_contract_active() and (not device_active(long_contract_slot) or not jobs[long_contract_slot].is_empty()):
+			return false
 	for customer in customers:
 		if not customer is String or not customers[customer] is int or customers[customer] < 1:
 			return false
@@ -275,7 +306,7 @@ func awaiting_next_chapter() -> bool:
 
 
 func move_at_month_end_issue() -> String:
-	return location_issue(Site.SHARED) if awaiting_next_chapter() else "请先完成本月结算。"
+	return location_issue(Site.SHARED) if awaiting_next_chapter() and chapter() == 1 else "可在第一章结算时选择托管机房。"
 
 
 func advance_chapter(move_to_shared: bool) -> String:
@@ -543,6 +574,48 @@ func active_slots() -> int:
 	return leased.count(true) + owned.count(true)
 
 
+func long_contract_active() -> bool:
+	return long_contract_signed_day > 0 and not finished and day >= long_contract_signed_day and day < long_contract_signed_day + LONG_CONTRACT_DAYS
+
+
+func reserved_for_long_contract(slot: int) -> bool:
+	return slot == long_contract_slot and long_contract_active()
+
+
+func long_contract_offer_issue() -> String:
+	if day < LONG_CONTRACT_FIRST_DAY:
+		return "长约在第三章开放。"
+	if long_contract_signed_day > 0:
+		return "本章的长约已签署。"
+	if day > LONG_CONTRACT_LAST_SIGN_DAY:
+		return "本月剩余天数不足，无法履行整份长约。"
+	if finished or month_closed:
+		return "本轮经营已结束。"
+	return ""
+
+
+func long_contract_slot_issue(slot: int) -> String:
+	var issue := long_contract_offer_issue()
+	if not issue.is_empty():
+		return issue
+	if slot < 0 or slot >= HARDWARE.size() or not device_active(slot):
+		return "请先租用或购买一张显卡。"
+	if not jobs[slot].is_empty():
+		return "请等这台设备的任务交付后再签约。"
+	if capacity(slot) < LONG_CONTRACT_WORK:
+		return "这张卡的吞吐不足以履行长约。"
+	return ""
+
+
+func sign_long_contract(slot: int) -> String:
+	var issue := long_contract_slot_issue(slot)
+	if not issue.is_empty():
+		return issue
+	long_contract_slot = slot
+	long_contract_signed_day = day
+	return ""
+
+
 func rack_limit() -> int:
 	return HOME_RACK_LIMIT if location == Site.HOME else HARDWARE.size()
 
@@ -602,6 +675,8 @@ func lease(slot: int) -> String:
 func release(slot: int) -> String:
 	if not leased[slot]:
 		return "这台设备没有待退租的合同。"
+	if reserved_for_long_contract(slot):
+		return "长约履行期间无法退租这台设备。"
 	if not jobs[slot].is_empty():
 		return "设备有已派发的任务，请先完成任务或取消派单。"
 	leased[slot] = false
@@ -614,6 +689,8 @@ func purchase_issue(slot: int) -> String:
 	var card: Dictionary = HARDWARE[slot]
 	if finished or owned[slot]:
 		return "这台设备当前无法买入。"
+	if reserved_for_long_contract(slot):
+		return "长约履行期间无法买断这台设备。"
 	if location < int(card.sale_site):
 		return "迁入%s后可以采购。" % LOCATIONS[card.sale_site].name
 	if not jobs[slot].is_empty():
@@ -652,6 +729,8 @@ func equipment_value() -> int:
 func sell(slot: int) -> String:
 	if finished or not owned[slot]:
 		return "只能出售自有设备。"
+	if reserved_for_long_contract(slot):
+		return "长约履行期间无法出售这台设备。"
 	if not jobs[slot].is_empty():
 		return "请在任务交付后再卖出这台设备。"
 	cash += resale_value(slot)
@@ -666,6 +745,8 @@ func set_model(slot: int, model: int) -> String:
 		return "交付 2 单算力租赁后开放模型部署。"
 	if not device_active(slot):
 		return "请先租用或购买这台设备。"
+	if reserved_for_long_contract(slot):
+		return "长约履行期间锁定设备配置。"
 	if not jobs[slot].is_empty():
 		return "任务进行期间锁定模型。"
 	if int(MODELS[model].vram) > int(HARDWARE[slot].vram):
@@ -706,6 +787,8 @@ func assignment_issue(slot: int, order: Dictionary, selected_model: int = CURREN
 		return "请先从左侧选择一张订单。"
 	if not device_active(slot):
 		return "请先租用或购买这台设备。"
+	if reserved_for_long_contract(slot):
+		return "这张卡已分配给长约客户。"
 	if not jobs[slot].is_empty():
 		return "这台设备已经有任务。"
 	if assigned_slot(order.id) >= 0:
@@ -831,10 +914,13 @@ func utilities(assume_busy_slot: int = -1) -> Dictionary:
 		var hardware: Dictionary = HARDWARE[slot]
 		var job := jobs[slot]
 		var active_hours := 0.0
-		if not job.is_empty():
+		var reserved := reserved_for_long_contract(slot)
+		if reserved:
+			active_hours = 24.0 * minf(float(LONG_CONTRACT_WORK) / capacity(slot), 1.0)
+		elif not job.is_empty():
 			active_hours = 24.0 * minf(float(job.remaining) / capacity(slot, int(job.order.type)), 1.0)
 		kwh += float(hardware.idle_kw) * (24.0 - active_hours) + float(hardware.load_kw) * active_hours
-		var db := float(hardware.idle_db) if job.is_empty() and slot != assume_busy_slot else float(hardware.load_db)
+		var db := float(hardware.idle_db) if not reserved and job.is_empty() and slot != assume_busy_slot else float(hardware.load_db)
 		sound += pow(10.0, (db - (8.0 if quiet else 0.0)) / 10.0)
 	kwh *= float(venue().scale) * (0.82 if quiet else 1.0)
 	kwh += int(tenant_contract().get("power_gw", 0)) * 300
@@ -854,6 +940,7 @@ func forecast() -> Dictionary:
 	var training := 0
 	var trials := 0
 	var facility_income := 0
+	var long_contract_income := LONG_CONTRACT_RATE if long_contract_active() else 0
 	var costs := {"hardware": 0, "energy": 0, "site": 0, "ads": 0, "boost": 0, "interest": 0, "overhead": 0, "maintenance": 0, "wages": 0}
 	var use := utilities()
 	if not finished and not awaiting_next_chapter():
@@ -883,8 +970,9 @@ func forecast() -> Dictionary:
 	for cost in costs.values():
 		total += int(cost)
 	return {
-		"revenue": revenue + facility_income, "facility_income": facility_income, "costs": total,
-		"net": revenue + facility_income - total, "completed": completed, "trials": trials,
+		"revenue": revenue + facility_income + long_contract_income, "facility_income": facility_income,
+		"long_contract_income": long_contract_income, "costs": total,
+		"net": revenue + facility_income + long_contract_income - total, "completed": completed, "trials": trials,
 		"training": training, "hardware": costs.hardware, "energy": costs.energy,
 		"site": costs.site, "ads": costs.ads, "interest": costs.interest,
 		"boost": costs.boost, "overhead": costs.overhead, "marketing": marketing_forecast(trials),
@@ -905,7 +993,7 @@ func monthly_bill(month := 0) -> Dictionary:
 		if int(report.day) < first_day or int(report.day) > last_day:
 			continue
 		for item in bill:
-			bill[item] += int(report[item])
+			bill[item] += int(report.get(item, 0))
 	return bill
 
 

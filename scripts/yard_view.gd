@@ -5,7 +5,7 @@ signal rack_selected(slot: int)
 const Business = preload("res://scripts/business.gd")
 const MAP_SIZE := Vector2i(352, 236)
 const BACKDROP := Color("#cbd0c7")
-enum RackState { EMPTY, IDLE, BUSY }
+enum RackState { EMPTY, IDLE, BUSY, RESERVED }
 
 var room := PixelRoom.new()
 var viewport := SubViewport.new()
@@ -55,7 +55,10 @@ func show_site(game: Business, order: Dictionary) -> void:
 		if device < 0:
 			room.states.append(RackState.EMPTY)
 			continue
-		room.states.append(RackState.IDLE if game.jobs[device].is_empty() else RackState.BUSY)
+		if game.reserved_for_long_contract(device):
+			room.states.append(RackState.RESERVED)
+		else:
+			room.states.append(RackState.IDLE if game.jobs[device].is_empty() else RackState.BUSY)
 		if not order.is_empty() and game.assignment_issue(device, order).is_empty():
 			room.eligible_slots.append(rack)
 	room.queue_redraw()
@@ -72,7 +75,10 @@ func _get_tooltip(at_position: Vector2) -> String:
 		return ""
 	if rack >= rack_devices.size():
 		return "购买机柜"
-	return "空机柜" if rack_devices[rack] < 0 else Business.HARDWARE[rack_devices[rack]].name
+	if rack_devices[rack] < 0:
+		return "空机柜"
+	var device: String = Business.HARDWARE[rack_devices[rack]].name
+	return device + " · 长约专用" if room.states[rack] == RackState.RESERVED else device
 
 
 func rack_at(at_position: Vector2) -> int:
@@ -111,6 +117,7 @@ class PixelRoom extends Node2D:
 	const LAWN := Color("#84a867")
 	const MINT := Color("#96edd0")
 	const AMBER := Color("#ffd36f")
+	const LAVENDER := Color("#d8aaff")
 	const OFFLINE := Color("#a19388")
 	const RACK_COLORS := [
 		Color("#3f7771"), Color("#4c7488"), Color("#695e88"),
@@ -578,6 +585,8 @@ class PixelRoom extends Node2D:
 		var origin: Vector2 = RACKS[slot]
 		var state := states[slot]
 		var accent := AMBER if state == RackState.BUSY else MINT if state == RackState.IDLE else OFFLINE
+		if state == RackState.RESERVED:
+			accent = LAVENDER
 		var tint: Color = RACK_COLORS[slot]
 		var shell := tint.lerp(Color("#8d9b91"), 0.57) if state == RackState.EMPTY else tint
 		if eligible_slots.has(slot):

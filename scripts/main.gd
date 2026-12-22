@@ -27,6 +27,8 @@ const NAV_HOVER := Color("#466757")
 const LIN_LAN := "林岚 · 工作室统筹"
 const XU_ZHOU := "许舟 · 楼上邻居"
 const ZHOU_HENG := "周衡 · 托管机房值班主管"
+const CHAPTER_TITLES := ["第一章 · 家中起步", "第二章 · 扩大经营", "第三章 · 第一份长约"]
+const CONTRACT_CLIENT := "青禾制作联盟"
 
 enum Tutorial { OFF, CABINET, DEVICE, ACQUISITION, ORDER, DISPATCH, ADVANCE }
 
@@ -115,7 +117,7 @@ func add_hud(overlay: VBoxContainer) -> void:
 	var day_panel := hud_panel(top)
 	var day_meter := column(4)
 	day_panel.add_child(day_meter)
-	var title := "第一章 · 家中起步" if game.chapter() == 1 else "第二章 · 扩大经营"
+	var title: String = CHAPTER_TITLES[game.chapter() - 1]
 	var day_label := words("%s  ·  第 %02d 天" % [title, game.day_of_month()], 17, INK, true)
 	day_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	day_meter.add_child(day_label)
@@ -239,6 +241,8 @@ func add_toolbar(step: Tutorial) -> void:
 	add_toolbar_button(buttons, "设备", "device", show_devices, game.awaiting_next_chapter(), step == Tutorial.DEVICE)
 	add_toolbar_button(buttons, "获客", "trend", show_acquisition, locked, step == Tutorial.ACQUISITION)
 	add_toolbar_button(buttons, "场地", "site", show_locations, locked)
+	if game.chapter() == 3:
+		add_toolbar_button(buttons, "长约", "contract", show_long_contract)
 	add_toolbar_button(buttons, "账本", "contract", show_ledger)
 	add_toolbar_button(buttons, "菜单", "menu", show_menu)
 	var next_label := "结束第 %d 天  →" % game.day_of_month()
@@ -247,7 +251,7 @@ func add_toolbar(step: Tutorial) -> void:
 		next_label = "查看本轮结果  →"
 		next_action = show_results
 	elif game.awaiting_next_chapter():
-		next_label = "进入第二章  →"
+		next_label = "进入第二章  →" if game.chapter() == 1 else "进入第三章  →"
 		next_action = show_chapter_end
 	elif game.day_of_month() == Business.DAYS_PER_MONTH:
 		next_label = "月末结算  →"
@@ -452,6 +456,13 @@ func add_hardware_row(parent: VBoxContainer, slot: int) -> void:
 	state.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	state.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	details.add_child(state)
+	if game.reserved_for_long_contract(slot):
+		state.add_child(words("长约专用", 12, VIOLET, true))
+		state.add_child(words(CONTRACT_CLIENT, 11, MUTED))
+		var details_button := action("查看长约", "default")
+		details_button.pressed.connect(show_long_contract)
+		details.add_child(details_button)
+		return
 	if online:
 		var label: String = Business.MODELS[model].name if model >= 0 else "算力租赁 · 裸卡"
 		state.add_child(words(label, 12, stripe, true))
@@ -590,7 +601,10 @@ func show_menu() -> void:
 
 
 func add_bill_rows(ledger: VBoxContainer, bill: Dictionary) -> void:
-	ledger_pair(ledger, "订单收入", money(int(bill.revenue) - int(bill.facility_income)), GREEN)
+	var contract_income := int(bill.long_contract_income)
+	ledger_pair(ledger, "订单收入", money(int(bill.revenue) - int(bill.facility_income) - contract_income), GREEN)
+	if contract_income > 0:
+		ledger_pair(ledger, "长约收入", money(contract_income), GREEN)
 	if int(bill.facility_income) > 0:
 		ledger_pair(ledger, "分区租金收入", money(bill.facility_income), GREEN)
 	for line in [
@@ -675,6 +689,8 @@ func close_day() -> void:
 		message += " · 试用完成"
 	if int(report.crew_orders) > 0:
 		message += " · 运维代派 %d 单" % report.crew_orders
+	if int(report.long_contract_income) > 0 and int(report.day) == game.long_contract_signed_day + Business.LONG_CONTRACT_DAYS - 1:
+		message += " · 长约履行完毕"
 	if report.get("facility_opened", false):
 		message = "自建机房已投运。可签分区租约，也可保留全量自营吞吐。"
 		message_is_error = false
@@ -708,6 +724,9 @@ func show_first_delivery(results: Array) -> void:
 
 
 func show_chapter_end() -> void:
+	if game.chapter() == 2:
+		show_second_month_end()
+		return
 	var content := open_dialog("第一章完成 · 月末结算", 540)
 	var bill := game.monthly_bill()
 	ledger_pair(content, "本月经营净额", signed_money(bill.net), delta_color(bill.net), true)
@@ -762,6 +781,124 @@ func show_second_chapter_brief() -> void:
 	onward.pressed.connect(finish_chapter_brief)
 	content.add_child(onward)
 	onward.grab_focus()
+
+
+func show_second_month_end() -> void:
+	var content := open_dialog("第二章完成 · 月末结算", 540)
+	var bill := game.monthly_bill()
+	ledger_pair(content, "本月经营净额", signed_money(bill.net), delta_color(bill.net), true)
+	ledger_pair(content, "结算后现金", money(game.cash), INK, true)
+	ledger_pair(content, "累计交付 · 客户", "%d 单 · %d 位" % [game.delivered, game.customers.size()], INK)
+	var result := "这个月赚到了钱。你现在接大单，我也敢替你引荐。" if int(bill.net) > 0 else "账面还有现金，这个月却亏了。下个月每张卡能赚多少，得算清楚。"
+	story_line(content, LIN_LAN, result + " 几家制作团队凑了一份算力长约，要不要见一见？")
+	var onward := action("进入第三章", "primary")
+	onward.pressed.connect(begin_third_chapter)
+	content.add_child(onward)
+	var ledger := action("查看本月账单", "plain")
+	ledger.pressed.connect(show_history)
+	content.add_child(ledger)
+
+
+func begin_third_chapter() -> void:
+	var issue := game.advance_chapter(false)
+	if issue.is_empty():
+		chapter_brief_pending = true
+	close_dialog()
+	update_status(issue, "第三章开始。场地、设备和客户已带入本月。")
+	if issue.is_empty():
+		show_third_chapter_brief()
+	else:
+		show_chapter_end()
+
+
+func show_third_chapter_brief() -> void:
+	var content := open_dialog(CHAPTER_TITLES[2], 552, false)
+	story_line(content, LIN_LAN, "青禾有几组片子同时开工。我们想把机器包下来，连续跑完这批活。你要是更看好散单，我过几天再找别人。")
+	content.add_child(paragraph("长约每天 %s，连续占用一张卡 %d 天，费用月末统一结算。你也可以保留所有机位接散单。" % [
+		money(Business.LONG_CONTRACT_RATE), Business.LONG_CONTRACT_DAYS
+	]))
+	var choices := row(8)
+	content.add_child(choices)
+	var offer := action("查看长约", "primary")
+	offer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	offer.pressed.connect(func() -> void:
+		finish_chapter_brief()
+		show_long_contract()
+	)
+	choices.add_child(offer)
+	var spot := action("先接散单", "default")
+	spot.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	spot.pressed.connect(finish_chapter_brief)
+	choices.add_child(spot)
+	offer.grab_focus()
+
+
+func show_long_contract() -> void:
+	var content := open_dialog("算力长约 · " + CONTRACT_CLIENT, 530)
+	ledger_pair(content, "合同总额 · 月末结算", money(Business.LONG_CONTRACT_RATE * Business.LONG_CONTRACT_DAYS), GREEN, true)
+	ledger_pair(content, "期限 · 日费", "%d 天 · %s / 天" % [Business.LONG_CONTRACT_DAYS, money(Business.LONG_CONTRACT_RATE)], INK)
+	if game.long_contract_signed_day > 0:
+		var income := int(game.monthly_bill().long_contract_income)
+		@warning_ignore("integer_division")
+		var days := income / Business.LONG_CONTRACT_RATE
+		var device: String = Business.HARDWARE[game.long_contract_slot].name
+		ledger_pair(content, "签约设备", device, VIOLET)
+		ledger_pair(content, "已履行", "%d / %d 天" % [days, Business.LONG_CONTRACT_DAYS], INK)
+		ledger_pair(content, "已结算收入" if game.month_closed else "本月已记账", money(income), GREEN)
+		if game.long_contract_active():
+			content.add_child(paragraph("设备履约中。其他设备仍可接散单。"))
+		elif days == Business.LONG_CONTRACT_DAYS:
+			var completed := "长约已履行完毕。"
+			if not game.finished:
+				completed += "设备可重新接单。"
+			content.add_child(paragraph(completed))
+		else:
+			content.add_child(paragraph("本轮经营提前结束，合同未履行完毕。"))
+		return
+	var issue := game.long_contract_offer_issue()
+	if not issue.is_empty():
+		content.add_child(paragraph("本月未签约。", 13, MUTED))
+		content.add_child(paragraph(issue, 13, ORANGE))
+		return
+	content.add_child(paragraph("请在本月第 %d 天结束前，选一张空闲显卡签约。履约期间，该卡不能接散单、重新配置或交易。" % [
+		Business.LONG_CONTRACT_LAST_SIGN_DAY - Business.LONG_CONTRACT_FIRST_DAY + 1
+	]))
+	if game.active_slots() == 0:
+		content.add_child(paragraph("需要先租用或购买一张显卡。", 12, ORANGE))
+		var hardware := action("管理设备", "default")
+		hardware.pressed.connect(show_devices)
+		content.add_child(hardware)
+	for slot in game.racks:
+		if slot < 0:
+			continue
+		var reason := game.long_contract_slot_issue(slot)
+		var label: String = Business.HARDWARE[slot].name
+		var choice := action("使用 " + label if reason.is_empty() else "%s · %s" % [label, reason], "default")
+		choice.disabled = not reason.is_empty()
+		choice.pressed.connect(confirm_long_contract.bind(slot))
+		content.add_child(choice)
+
+
+func confirm_long_contract(slot: int) -> void:
+	var content := open_dialog("确认签署长约", 465)
+	var device: String = Business.HARDWARE[slot].name
+	content.add_child(paragraph("%s 将从今天起专供青禾制作联盟 %d 天，期满自动恢复接单。" % [device, Business.LONG_CONTRACT_DAYS]))
+	var confirm := action("签署长约", "primary")
+	confirm.pressed.connect(apply_long_contract.bind(slot))
+	content.add_child(confirm)
+	var back := action("返回长约", "plain")
+	back.pressed.connect(show_long_contract)
+	content.add_child(back)
+
+
+func apply_long_contract(slot: int) -> void:
+	var issue := game.sign_long_contract(slot)
+	if issue.is_empty():
+		focused_slot = slot
+	close_dialog()
+	update_status(issue, "已签署长约 · %s 开始履约。" % Business.HARDWARE[slot].name)
+	if issue.is_empty():
+		show_long_contract()
 
 
 func finish_chapter_brief() -> void:
@@ -842,8 +979,10 @@ func show_trade(slot: int) -> void:
 		var value := game.resale_value(slot)
 		ledger_pair(content, "折旧后卖价", money(value), GREEN, true)
 		var sell_button := action("出售设备 · 回收 %s" % money(value), "primary")
-		sell_button.disabled = game.finished or not game.jobs[slot].is_empty()
-		if not game.jobs[slot].is_empty():
+		sell_button.disabled = game.finished or game.reserved_for_long_contract(slot) or not game.jobs[slot].is_empty()
+		if game.reserved_for_long_contract(slot):
+			content.add_child(paragraph("长约到期后可出售。", 12, ORANGE))
+		elif not game.jobs[slot].is_empty():
 			content.add_child(paragraph("有任务的设备需要等待交付或撤单后才能卖出。", 12, ORANGE))
 		sell_button.pressed.connect(apply_trade.bind(slot, false))
 		content.add_child(sell_button)
@@ -1199,7 +1338,7 @@ func return_to_title() -> void:
 func show_title() -> void:
 	var saved := SaveStore.read_game()
 	var content := open_dialog("算力工场", 468, false)
-	content.add_child(words("两个月的算力生意", 17, INK, true))
+	content.add_child(words("从家里的一台机柜开始", 17, INK, true))
 	var saved_game: Business = saved.get("game")
 	if saved_game != null:
 		var resume := action("继续游戏  →  第 %d 章 · 第 %d 天" % [saved_game.chapter(), saved_game.day_of_month()], "primary")
@@ -1255,7 +1394,9 @@ func slot_summary(saved: Dictionary) -> String:
 	var saved_game: Business = saved.get("game")
 	if saved_game == null:
 		return "无法读取" if saved.get("error", false) else "空"
-	var suffix := " · 月末待选场地" if saved_game.awaiting_next_chapter() else ""
+	var suffix := ""
+	if saved_game.awaiting_next_chapter():
+		suffix = " · 月末待选场地" if saved_game.chapter() == 1 else " · 待进入第三章"
 	return "第 %d 章 · 第 %d 天 · %s · %s%s" % [
 		saved_game.chapter(), saved_game.day_of_month(), saved_game.venue().name, money(saved_game.cash), suffix,
 	]
@@ -1315,7 +1456,7 @@ func continue_game(saved: Dictionary, from_manual := false) -> void:
 	game = saved.game
 	var ui: Dictionary = saved.get("ui", {})
 	intro_pending = ui.get("intro_pending") == true and game.day == 1 and not game.finished
-	chapter_brief_pending = ui.get("chapter_brief_pending") == true and game.chapter() == 2 and game.day_of_month() == 1 and not game.finished
+	chapter_brief_pending = ui.get("chapter_brief_pending") == true and game.chapter() > 1 and game.day_of_month() == 1 and not game.finished
 	tutorial_enabled = ui.get("tutorial_enabled") == true
 	var saved_slot: Variant = ui.get("focused_slot")
 	focused_slot = clampi(saved_slot, 0, Business.HARDWARE.size() - 1) if saved_slot is int else 0
@@ -1333,7 +1474,10 @@ func continue_game(saved: Dictionary, from_manual := false) -> void:
 	if intro_pending:
 		show_intro()
 	elif chapter_brief_pending:
-		show_second_chapter_brief()
+		if game.chapter() == 2:
+			show_second_chapter_brief()
+		else:
+			show_third_chapter_brief()
 	elif game.awaiting_next_chapter():
 		show_chapter_end()
 	elif game.finished:
@@ -1405,6 +1549,14 @@ func show_story_recap() -> void:
 		else:
 			content.add_child(paragraph("公司走出家门，迁入%s。增加机位换来更多业务机会，也带来了新的账单。" % game.venue().name))
 		story_line(content, LIN_LAN, "从两台机柜到一家能让客户放心的公司，得把每笔收入写清楚。以后要是想上市，这些账和交付记录就是你的底稿。")
+	if game.chapter() >= 3:
+		content.add_child(words(CHAPTER_TITLES[2], 16, INK, true))
+		if game.long_contract_signed_day > 0:
+			content.add_child(paragraph("你为青禾制作联盟留出了一张卡。结算时，账本将这笔收入单独列出。"))
+		elif not game.long_contract_offer_issue().is_empty():
+			content.add_child(paragraph("青禾提出包用一张卡。你保留了机位，继续为多位客户按单交付。"))
+		else:
+			content.add_child(paragraph("青禾提出包用一张卡。你还可以决定是否签约。"))
 	var back := action("继续经营" if not game.finished else "返回结果", "primary")
 	back.pressed.connect(show_results if game.finished else close_dialog)
 	content.add_child(back)
@@ -1456,7 +1608,7 @@ func show_history(month := 0) -> void:
 
 func show_results() -> void:
 	var won := game.won()
-	var title := "前两章完成" if won else "本轮经营结束"
+	var title := "前三章完成" if won else "本轮经营结束"
 	if game.end_reason == "evicted":
 		title = "你被要求搬离"
 	elif game.end_reason == "insolvent":
@@ -1476,7 +1628,12 @@ func show_results() -> void:
 	elif not won:
 		content.add_child(paragraph("第 %d 个月结算后现金不足。结算后现金大于 ¥0 才能继续。" % game.chapter()))
 	if won:
-		var outlook := "第二个月赚到了钱。接下来，试着让这份利润在更多客户和更大的场地里也站得住。" if int(game.monthly_bill().net) > 0 else "现金还够转，可这个月的经营账是亏的。要走得更远，先找出哪些订单真的在替你赚钱。"
+		var bill := game.monthly_bill()
+		var outlook := "你把机位留给了散单。以后要扩张，先看看有多少客户会在下个月回来。"
+		if int(bill.long_contract_income) > 0:
+			var share := roundi(100.0 * int(bill.long_contract_income) / int(bill.revenue))
+			ledger_pair(content, "长约收入 · 占本月收入", "%s · %d%%" % [money(bill.long_contract_income), share], VIOLET)
+			outlook = "青禾这批活交完了。要是他们下个月不续约，空出来的机位打算留给谁？"
 		story_line(content, LIN_LAN, outlook)
 		var story := action("回顾公司起步", "default")
 		story.pressed.connect(show_story_recap)

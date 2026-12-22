@@ -131,9 +131,9 @@ func verify_facility_growth(game: Business) -> void:
 	for slot in range(Business.HARDWARE.size()):
 		if game.leased[slot]:
 			expect(game.release(slot).is_empty(), "A property operator can stop GPU rental before the final stretch")
-	while not game.finished:
+	while not game.finished and not game.awaiting_next_chapter():
 		game.settle()
-	expect(game.tenant_total == 274_000 and game.day == Business.MAX_DAY and game.won(), "The full game can be won by expanding and collecting property rent")
+	expect(game.tenant_total == 274_000 and game.day == Business.LONG_CONTRACT_FIRST_DAY - 1 and game.awaiting_next_chapter(), "Property income can fund the second month")
 
 	var whole_lease := Business.new()
 	whole_lease.day = Business.DAYS_PER_MONTH + 1
@@ -228,7 +228,7 @@ func verify_survival() -> void:
 	final.day = Business.MAX_DAY
 	final.cash = Business.OPERATING_COST + 1
 	final.settle()
-	expect(final.won() and final.cash == 1 and final.trained == 0, "A positive cash balance wins at the end of chapter two without extra milestones")
+	expect(final.won() and final.cash == 1 and final.trained == 0, "A positive cash balance wins at the end of chapter three without extra milestones")
 	var zero := Business.new()
 	zero.day = Business.MAX_DAY
 	zero.cash = Business.OPERATING_COST
@@ -273,10 +273,70 @@ func verify_campaign() -> void:
 			if route.finished:
 				break
 			run_campaign_day(route)
-		expect(route.won() and route.day == Business.MAX_DAY and route.history.size() == Business.MAX_DAY, "Either route can finish both chapters")
+		expect(route.awaiting_next_chapter() and route.day == Business.LONG_CONTRACT_FIRST_DAY - 1, "Either route can reach the third chapter")
+		var cash: int = route.cash
+		var bill: Dictionary = route.monthly_bill()
+		expect(route.settle().is_empty() and not route.advance_chapter(true).is_empty(), "The second month can neither be billed again nor repeat the first month's move")
+		verify_legacy_chapter_end(route)
+		expect(route.advance_chapter(false).is_empty() and route.cash == cash and route.monthly_bill(2) == bill, "Chapter three keeps cash and earlier ledgers")
+		expect(route.monthly_bill().revenue == 0 and route.day_of_month() == 1, "Chapter three begins on a fresh ledger")
+
+	verify_long_contract(moving)
+	for day in range(Business.LONG_CONTRACT_FIRST_DAY, Business.MAX_DAY + 1):
+		if day > Business.LONG_CONTRACT_LAST_SIGN_DAY:
+			expect(not staying.sign_long_contract(1).is_empty(), "The offer expires when fewer than 20 days remain")
+		else:
+			expect(staying.long_contract_slot_issue(1).is_empty(), "The offer remains available through the last eligible day")
+		run_campaign_day(staying)
+	expect(staying.won() and staying.monthly_bill().long_contract_income == 0, "Staying home and taking only spot orders can finish the campaign")
 	var corrupt := saved.duplicate(true)
 	corrupt["racks"] = [99]
 	expect(not Business.new().restore_snapshot(corrupt), "An invalid saved cabinet assignment is rejected")
+
+
+func verify_legacy_chapter_end(route: Business) -> void:
+	var legacy := route.snapshot()
+	legacy["finished"] = true
+	legacy["end_reason"] = "complete"
+	legacy.erase("long_contract_slot")
+	legacy.erase("long_contract_signed_day")
+	for report in legacy.history:
+		report.erase("long_contract_income")
+	var loaded := Business.new()
+	expect(loaded.restore_snapshot(legacy) and loaded.awaiting_next_chapter(), "A completed two-chapter save can continue to chapter three")
+	expect(loaded.settle().is_empty() and loaded.cash == route.cash and loaded.monthly_bill() == route.monthly_bill(), "Migration preserves the closed ledger and cash")
+
+
+func verify_long_contract(route: Business) -> void:
+	var first_day := route.day
+	var order := {}
+	for offer in route.orders():
+		if route.assignment_issue(1, offer).is_empty():
+			order = offer
+			break
+	expect(not order.is_empty() and route.assign(1, order).is_empty(), "Stage a compatible spot order on the intended contract card")
+	expect(not route.sign_long_contract(1).is_empty() and route.unassign(1).is_empty(), "An in-use card cannot be reserved for the contract")
+	var idle_energy := int(route.utilities().energy)
+	expect(route.sign_long_contract(1).is_empty(), "An idle hosted card can sign")
+	expect(not route.sign_long_contract(0).is_empty() and not route.release(1).is_empty(), "The contract can only be signed once and prevents releasing the card")
+	expect(not route.purchase_issue(1).is_empty() and not route.set_model(1, 0).is_empty(), "The contract prevents buyout and configuration")
+	expect(route.assign(1, order) == "这张卡已分配给长约客户。" and not route.reserved_for_long_contract(0), "Only the reserved card is unavailable for orders")
+	expect(int(route.utilities().energy) > idle_energy, "Contract work consumes energy")
+	var resumed := Business.new()
+	expect(resumed.restore_snapshot(bytes_to_var(var_to_bytes(route.snapshot()))) and resumed.reserved_for_long_contract(1), "The active reservation survives a save and restore")
+	var cash := resumed.cash
+	var contract_total := Business.LONG_CONTRACT_DAYS * Business.LONG_CONTRACT_RATE
+	for day in range(first_day, Business.MAX_DAY + 1):
+		var in_term := day < first_day + Business.LONG_CONTRACT_DAYS
+		expect(resumed.reserved_for_long_contract(1) == in_term, "The reserved card becomes available on the first day after the term")
+		var report := run_campaign_day(resumed)
+		expect(int(report.get("long_contract_income", -1)) == (Business.LONG_CONTRACT_RATE if in_term else 0), "Contract income accrues only on days in the term")
+		if day < Business.MAX_DAY:
+			expect(resumed.cash == cash, "Daily income does not change cash before month end")
+	var bill := resumed.monthly_bill()
+	expect(resumed.won() and resumed.history.size() == Business.MAX_DAY, "The hosted route can complete all three chapters with a long contract")
+	expect(bill.long_contract_income == contract_total and bill.revenue > contract_total, "The ledger includes exactly 20 contract days and separate spot income")
+	expect(resumed.cash == cash + int(bill.net) and resumed.settle().is_empty(), "The entire month is paid exactly once")
 
 
 func run_campaign_day(game: Business) -> Dictionary:
