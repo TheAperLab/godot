@@ -64,6 +64,11 @@ func show_site(game: Business, order: Dictionary) -> void:
 	room.queue_redraw()
 
 
+func show_celebration() -> void:
+	room.celebration = true
+	room.queue_redraw()
+
+
 func focus_device(device: int) -> void:
 	room.selected_slot = rack_devices.find(device)
 	room.queue_redraw()
@@ -168,6 +173,7 @@ class PixelRoom extends Node2D:
 	var quiet := false
 	var tenant_active := false
 	var construction_active := false
+	var celebration := false
 	var shift := 0.0
 	var tick := 0
 	var sprites: Array[ImageTexture] = []
@@ -200,6 +206,9 @@ class PixelRoom extends Node2D:
 		return -1
 
 	func _draw() -> void:
+		if celebration:
+			draw_celebration()
+			return
 		draw_landscape()
 		draw_room()
 		for slot in range(states.size(), rack_limit):
@@ -219,6 +228,46 @@ class PixelRoom extends Node2D:
 		draw_entrance()
 		for x_position in [0.03, 0.64, 1.25, 3.46, 4.13, 4.79, 5.44, 6.10, 6.78, 7.46]:
 			draw_shrub(Vector2(x_position, 5.45), 0.76)
+
+	func draw_celebration() -> void:
+		var bronze := Color("#aa633a")
+		var gold := Color("#ffcf75")
+		var wall := Color("#48665f")
+		draw_rect(Rect2(-position, get_viewport_rect().size), Color("#203e3a"))
+		solid(Vector2(0.0, -0.45), Vector2(8.1, 6.7), 8, Color("#68665d"), -8)
+		for x in range(8):
+			for y in range(6):
+				var shade := Color("#819388") if (x + y) % 2 == 0 else Color("#778b81")
+				flat(Vector2(x, y), Vector2(0.95, 0.95), 0, shade)
+		solid(Vector2(0.0, -0.4), Vector2(8.1, 0.44), 56, wall)
+		solid(Vector2(0.0, 0.04), Vector2(0.38, 3.4), 56, wall)
+		for panel in range(6):
+			var start := Vector2(0.62 + panel * 1.15, 0.05)
+			face(start, Vector2(0.82, 0), 20, 48, Color("#234347"))
+			for bar in range(3):
+				var offset := Vector2(0.12 + 0.2 * bar, 0.01)
+				var height := float(3 + (panel * 7 + bar * 5) % 15)
+				face(start + offset, Vector2(0.11, 0), 25, 25 + height, MINT.darkened(0.16))
+		solid(Vector2(1.0, 0.53), Vector2(5.65, 3.5), 8, Color("#946749"))
+		flat(Vector2(1.25, 0.78), Vector2(5.15, 2.95), 8, Color("#a84d50"))
+		solid(Vector2(2.7, 1.1), Vector2(2.21, 1.66), 9, Color("#714b36"), 8)
+		var bell := project(Vector2(3.8, 1.95), 17)
+		pixels(bell + Vector2(-23, -40), 5, 40, bronze)
+		pixels(bell + Vector2(18, -40), 5, 40, bronze)
+		pixels(bell + Vector2(-23, -42), 46, 5, gold)
+		pixels(bell + Vector2(-2, -40), 4, 8, gold)
+		var chime := Vector2(2 * ((tick % 8) - 4) if tick % 24 < 8 else 0, 0)
+		polygon(bronze, [bell + chime + Vector2(-16, -8), bell + chime + Vector2(-11, -19), bell + chime + Vector2(-8, -31), bell + chime + Vector2(8, -31), bell + chime + Vector2(11, -19), bell + chime + Vector2(16, -8)])
+		pixels(bell + chime + Vector2(-7, -29), 6, 16, gold)
+		pixels(bell + chime + Vector2(-16, -10), 32, 4, gold)
+		pixels(bell + chime + Vector2(-2, -6), 4, 5, bronze)
+		for guest in range(5):
+			var at := project(Vector2(1.2 + guest * 1.22, 3.33), 8)
+			draw_texture(sprites[2 * (guest % 3)], at - Vector2(9, 26))
+		for piece in range(35):
+			var at := Vector2(51 + 51 * piece % 244, 24 + (piece * 19 + tick * (1 + piece % 2)) % 143)
+			var colors := [gold, MINT, Color("#ed916c")]
+			pixels(at, 2 + piece % 2, 2, colors[piece % colors.size()])
 
 	func project(point: Vector2, height := 0.0) -> Vector2:
 		return (ORIGIN + Vector2((point.x - point.y) * 23.0, (point.x + point.y) * 11.5 - height)).round()

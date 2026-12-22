@@ -131,9 +131,9 @@ func verify_facility_growth(game: Business) -> void:
 	for slot in range(Business.HARDWARE.size()):
 		if game.leased[slot]:
 			expect(game.release(slot).is_empty(), "A property operator can stop GPU rental before the final stretch")
-	while not game.finished and not game.awaiting_next_chapter():
+	while not game.finished and not game.awaiting_next_month():
 		game.settle()
-	expect(game.tenant_total == 274_000 and game.day == Business.LONG_CONTRACT_FIRST_DAY - 1 and game.awaiting_next_chapter(), "Property income can fund the second month")
+	expect(game.tenant_total == 274_000 and game.day == Business.LONG_CONTRACT_FIRST_DAY - 1 and game.awaiting_next_month(), "Property income can fund the second month")
 
 	var whole_lease := Business.new()
 	whole_lease.day = Business.DAYS_PER_MONTH + 1
@@ -225,12 +225,12 @@ func verify_survival() -> void:
 	var closing_cash := revenue.cash
 	expect(revenue.settle().is_empty() and revenue.cash == closing_cash, "Month end cannot charge twice")
 	var final := Business.new()
-	final.day = Business.MAX_DAY
+	final.day = Business.DAYS_PER_MONTH * Business.CHAPTER_COUNT
 	final.cash = Business.OPERATING_COST + 1
 	final.settle()
-	expect(final.won() and final.cash == 1 and final.trained == 0, "A positive cash balance wins at the end of chapter three without extra milestones")
+	expect(not final.won() and final.awaiting_next_month() and final.cash == 1, "A positive balance at month six allows a listing review or continued operation")
 	var zero := Business.new()
-	zero.day = Business.MAX_DAY
+	zero.day = Business.DAYS_PER_MONTH * Business.CHAPTER_COUNT
 	zero.cash = Business.OPERATING_COST
 	zero.settle()
 	expect(zero.cash == 0 and not zero.won() and zero.end_reason == "insolvent", "Zero cash loses even on the last day")
@@ -246,21 +246,21 @@ func verify_campaign() -> void:
 	expect(not game.sign_location(Business.Site.SHARED).is_empty(), "Moving requires closing the first month's ledger")
 	var cash_before := game.cash
 	var closing := run_campaign_day(game)
-	expect(game.awaiting_next_chapter() and not game.won(), "A profitable first month leads to the chapter choice")
+	expect(game.awaiting_next_month() and not game.won(), "A profitable first month leads to the chapter choice")
 	expect(game.cash == cash_before + int(closing.month_bill.net) and game.settle().is_empty(), "The first bill is applied exactly once")
 	expect(not game.customers.is_empty() and game.delivered > 0, "Paid deliveries establish named returning customers")
 	var saved: Dictionary = bytes_to_var(var_to_bytes(game.snapshot()))
 	var staying := Business.new()
 	var moving := Business.new()
 	expect(staying.restore_snapshot(saved) and moving.restore_snapshot(saved), "A saved transition restores both routes")
-	expect(staying.awaiting_next_chapter() and staying.cash == game.cash and staying.settle().is_empty(), "Loading the chapter choice does not pay the same bill again")
+	expect(staying.awaiting_next_month() and staying.cash == game.cash and staying.settle().is_empty(), "Loading the chapter choice does not pay the same bill again")
 	var signing_fee := int(Business.LOCATIONS[Business.Site.SHARED].signing_fee)
 	var unfunded := Business.new()
 	expect(unfunded.restore_snapshot(saved), "Load the saved choice to verify an unaffordable move")
 	unfunded.cash = signing_fee - 1
-	expect(not unfunded.advance_chapter(true).is_empty() and unfunded.awaiting_next_chapter() and unfunded.cash == signing_fee - 1, "A failed move leaves cash and the chapter unchanged")
-	expect(staying.advance_chapter(false).is_empty() and staying.location == Business.Site.HOME and staying.rack_limit() == 2 and staying.quiet, "Staying keeps the household capacity and quiet mode")
-	expect(moving.advance_chapter(true).is_empty() and moving.location == Business.Site.SHARED and moving.rack_limit() == Business.HARDWARE.size(), "Moving opens the hosted capacity")
+	expect(not unfunded.advance_month(true).is_empty() and unfunded.awaiting_next_month() and unfunded.cash == signing_fee - 1, "A failed move leaves cash and the chapter unchanged")
+	expect(staying.advance_month(false).is_empty() and staying.location == Business.Site.HOME and staying.rack_limit() == 2 and staying.quiet, "Staying keeps the household capacity and quiet mode")
+	expect(moving.advance_month(true).is_empty() and moving.location == Business.Site.SHARED and moving.rack_limit() == Business.HARDWARE.size(), "Moving opens the hosted capacity")
 	expect(staying.cash == game.cash and moving.cash == game.cash - signing_fee, "Only moving pays a signing fee")
 	for route in [staying, moving]:
 		expect(route.chapter() == 2 and route.day_of_month() == 1 and route.monthly_bill().costs == 0 and route.monthly_bill(1) == closing.month_bill, "Chapter two opens a fresh ledger and keeps the first month's bill")
@@ -273,22 +273,26 @@ func verify_campaign() -> void:
 			if route.finished:
 				break
 			run_campaign_day(route)
-		expect(route.awaiting_next_chapter() and route.day == Business.LONG_CONTRACT_FIRST_DAY - 1, "Either route can reach the third chapter")
+		expect(route.awaiting_next_month() and route.day == Business.LONG_CONTRACT_FIRST_DAY - 1, "Either route can reach the third chapter")
 		var cash: int = route.cash
 		var bill: Dictionary = route.monthly_bill()
-		expect(route.settle().is_empty() and not route.advance_chapter(true).is_empty(), "The second month can neither be billed again nor repeat the first month's move")
+		expect(route.settle().is_empty() and not route.advance_month(true).is_empty(), "The second month can neither be billed again nor repeat the first month's move")
 		verify_legacy_chapter_end(route)
-		expect(route.advance_chapter(false).is_empty() and route.cash == cash and route.monthly_bill(2) == bill, "Chapter three keeps cash and earlier ledgers")
+		expect(route.advance_month(false).is_empty() and route.cash == cash and route.monthly_bill(2) == bill, "Chapter three keeps cash and earlier ledgers")
 		expect(route.monthly_bill().revenue == 0 and route.day_of_month() == 1, "Chapter three begins on a fresh ledger")
 
-	verify_long_contract(moving)
-	for day in range(Business.LONG_CONTRACT_FIRST_DAY, Business.MAX_DAY + 1):
+	var contract_end := Business.DAYS_PER_MONTH * Business.LONG_CONTRACT_MONTH
+	moving = verify_long_contract(moving)
+	for day in range(Business.LONG_CONTRACT_FIRST_DAY, contract_end + 1):
 		if day > Business.LONG_CONTRACT_LAST_SIGN_DAY:
 			expect(not staying.sign_long_contract(1).is_empty(), "The offer expires when fewer than 20 days remain")
 		else:
 			expect(staying.long_contract_slot_issue(1).is_empty(), "The offer remains available through the last eligible day")
 		run_campaign_day(staying)
-	expect(staying.won() and staying.monthly_bill().long_contract_income == 0, "Staying home and taking only spot orders can finish the campaign")
+	expect(staying.awaiting_next_month() and staying.monthly_bill().long_contract_income == 0, "Staying home and taking only spot orders can reach chapter four")
+	verify_legacy_chapter_end(staying)
+	verify_listing(staying, false)
+	verify_listing(moving, true)
 	var corrupt := saved.duplicate(true)
 	corrupt["racks"] = [99]
 	expect(not Business.new().restore_snapshot(corrupt), "An invalid saved cabinet assignment is rejected")
@@ -298,16 +302,22 @@ func verify_legacy_chapter_end(route: Business) -> void:
 	var legacy := route.snapshot()
 	legacy["finished"] = true
 	legacy["end_reason"] = "complete"
-	legacy.erase("long_contract_slot")
-	legacy.erase("long_contract_signed_day")
+	legacy.erase("review_started_on")
+	legacy.erase("listing_offer")
+	if route.chapter() == 2:
+		legacy.erase("long_contract_slot")
+		legacy.erase("long_contract_signed_day")
 	for report in legacy.history:
-		report.erase("long_contract_income")
+		report.erase("review_fee")
+		report.erase("client_revenue")
+		if route.chapter() == 2:
+			report.erase("long_contract_income")
 	var loaded := Business.new()
-	expect(loaded.restore_snapshot(legacy) and loaded.awaiting_next_chapter(), "A completed two-chapter save can continue to chapter three")
+	expect(loaded.restore_snapshot(legacy) and loaded.awaiting_next_month(), "A completed legacy save can continue to the next chapter")
 	expect(loaded.settle().is_empty() and loaded.cash == route.cash and loaded.monthly_bill() == route.monthly_bill(), "Migration preserves the closed ledger and cash")
 
 
-func verify_long_contract(route: Business) -> void:
+func verify_long_contract(route: Business) -> Business:
 	var first_day := route.day
 	var order := {}
 	for offer in route.orders():
@@ -326,17 +336,69 @@ func verify_long_contract(route: Business) -> void:
 	expect(resumed.restore_snapshot(bytes_to_var(var_to_bytes(route.snapshot()))) and resumed.reserved_for_long_contract(1), "The active reservation survives a save and restore")
 	var cash := resumed.cash
 	var contract_total := Business.LONG_CONTRACT_DAYS * Business.LONG_CONTRACT_RATE
-	for day in range(first_day, Business.MAX_DAY + 1):
+	var contract_end := Business.DAYS_PER_MONTH * Business.LONG_CONTRACT_MONTH
+	for day in range(first_day, contract_end + 1):
 		var in_term := day < first_day + Business.LONG_CONTRACT_DAYS
 		expect(resumed.reserved_for_long_contract(1) == in_term, "The reserved card becomes available on the first day after the term")
 		var report := run_campaign_day(resumed)
 		expect(int(report.get("long_contract_income", -1)) == (Business.LONG_CONTRACT_RATE if in_term else 0), "Contract income accrues only on days in the term")
-		if day < Business.MAX_DAY:
+		if day < contract_end:
 			expect(resumed.cash == cash, "Daily income does not change cash before month end")
 	var bill := resumed.monthly_bill()
-	expect(resumed.won() and resumed.history.size() == Business.MAX_DAY, "The hosted route can complete all three chapters with a long contract")
+	expect(resumed.awaiting_next_month() and resumed.history.size() == contract_end, "The hosted route reaches chapter four with a long contract")
 	expect(bill.long_contract_income == contract_total and bill.revenue > contract_total, "The ledger includes exactly 20 contract days and separate spot income")
 	expect(resumed.cash == cash + int(bill.net) and resumed.settle().is_empty(), "The entire month is paid exactly once")
+	return resumed
+
+
+func verify_listing(route: Business, expand: bool) -> void:
+	expect(route.advance_month(false).is_empty() and route.chapter() == 4, "Third-month books carry into the expansion chapter")
+	expect(not route.start_listing_review().is_empty(), "Review cannot begin before chapter five")
+	if expand:
+		expect(route.sign_location(Business.Site.PARK).is_empty() and route.reserve_grid().is_empty(), "A hosted player can grow into the park")
+		expect(route.start_construction().is_empty(), "Chapter four permits construction using campaign cash")
+		run_campaign_day(route)
+		run_campaign_day(route)
+		expect(route.location == Business.Site.OWNED and route.sign_tenant(0).is_empty(), "Construction finishes and the company can sign a tenant")
+	while not route.awaiting_next_month() and not route.finished:
+		run_campaign_day(route)
+	expect(route.advance_month(false).is_empty() and route.chapter() == 5, "Both site strategies reach review")
+	var opening_cash := route.cash
+	expect(route.start_listing_review().is_empty() and not route.start_listing_review().is_empty(), "Review can only be scheduled once")
+	expect(route.cash == opening_cash and int(route.forecast().review_fee) == Business.REVIEW_FEE, "The review fee is billed with operations")
+	run_campaign_day(route)
+	expect(not route.review_ready() and route.cash == opening_cash, "The review takes time while the company continues to operate")
+	var loaded := Business.new()
+	expect(loaded.restore_snapshot(route.snapshot()) and loaded.review_started_on == route.review_started_on, "An active review survives reload")
+	for index in range(Business.REVIEW_DAYS - 1):
+		run_campaign_day(loaded)
+	expect(loaded.review_ready() and loaded.monthly_bill().review_fee == Business.REVIEW_FEE, "The review completes and accrues its fee once")
+	route = loaded
+	while not route.awaiting_next_month() and not route.finished:
+		run_campaign_day(route)
+	expect(not route.listing_issue(0).is_empty(), "No offering before the final month")
+	expect(route.advance_month(false).is_empty() and route.chapter() == Business.CHAPTER_COUNT, "The final chapter carries the completed review")
+	for index in range(Business.DAYS_PER_MONTH):
+		run_campaign_day(route)
+	expect(route.awaiting_next_month() and not route.finished, "Month six closes without filing an offering automatically")
+	expect(route.restore_snapshot(route.snapshot()), "A settled final month can be reloaded")
+	var healthy_cash := route.cash
+	route.cash = 100_000
+	expect(not route.complete_listing(0).is_empty() and route.cash == 100_000 and route.listing_offer == -1, "A failed offering does not change cash or close the campaign")
+	route.cash = healthy_cash
+	if not expand:
+		expect(route.advance_month(false).is_empty() and route.month() == 7 and route.chapter() == Business.CHAPTER_COUNT, "Deferring opens month seven without leaving the finale")
+		for index in range(Business.DAYS_PER_MONTH):
+			run_campaign_day(route)
+		expect(route.monthly_bill(5).review_fee == Business.REVIEW_FEE and route.monthly_bill().review_fee == 0, "Later reviews keep old accounts without rebilling")
+	var selection := 1 if expand else 0
+	var issue := route.listing_issue(selection)
+	expect(issue.is_empty(), "Operating route qualifies for the offering: %s %s" % [issue, route.listing_metrics()])
+	var cash_before := route.cash
+	expect(route.complete_listing(selection).is_empty() and route.won(), "A qualifying company can ring the listing bell")
+	var proceeds := int(Business.LISTING_OFFERS[selection].proceeds)
+	expect(route.cash == cash_before + proceeds and not route.complete_listing(selection).is_empty(), "Proceeds are paid exactly once")
+	expect(loaded.restore_snapshot(route.snapshot()) and loaded.won() and loaded.listing_offer == selection, "The listing ending and chosen offer survive reload")
 
 
 func run_campaign_day(game: Business) -> Dictionary:
@@ -347,14 +409,21 @@ func run_campaign_day(game: Business) -> Dictionary:
 			continue
 		var best_order := {}
 		var best_model := Business.CURRENT_MODEL
+		var best_score := 0.0
 		for order in game.orders():
-			if int(order.reward) <= int(best_order.get("reward", 0)):
+			var score := float(order.reward)
+			if game.chapter() >= Business.REVIEW_CHAPTER:
+				score /= 1.0 + int(game.customers.get(order.customer, 0))
+			if score <= best_score:
+				continue
+			if game.chapter() == Business.CHAPTER_COUNT and game.day_of_month() >= 28 and order.type == Business.Service.TRAINING:
 				continue
 			var models: Array = [Business.CURRENT_MODEL] if order.type == Business.Service.RENTAL else [0, 1, 2]
 			for model in models:
 				if game.assignment_issue(slot, order, model).is_empty():
 					best_order = order
 					best_model = model
+					best_score = score
 					break
 		if not best_order.is_empty():
 			expect(game.assign(slot, best_order, best_model).is_empty(), "A checked campaign order can be assigned")

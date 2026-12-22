@@ -2,13 +2,19 @@ extends RefCounted
 
 const STARTING_CASH := 200_000
 const DAYS_PER_MONTH := 30
-const CHAPTER_COUNT := 3
-const MAX_DAY := DAYS_PER_MONTH * CHAPTER_COUNT
+const CHAPTER_COUNT := 6
+const REVIEW_CHAPTER := 5
+const REVIEW_DAYS := 3
+const REVIEW_FEE := 25_000
+const LISTING_DELIVERIES := 24
+const LISTING_CLIENTS := 4
+const LONG_CONTRACT_MONTH := 3
 const LONG_CONTRACT_FIRST_DAY := DAYS_PER_MONTH * 2 + 1
 const LONG_CONTRACT_DAYS := 20
 const LONG_CONTRACT_LAST_SIGN_DAY := LONG_CONTRACT_FIRST_DAY + DAYS_PER_MONTH - LONG_CONTRACT_DAYS
 const LONG_CONTRACT_RATE := 20_000
 const LONG_CONTRACT_WORK := 75
+const LONG_CONTRACT_CLIENT := "青禾制作联盟"
 const OPERATING_COST := 7_000
 const HOME_RACK_LIMIT := 2
 const RACK_PRICE := 8_000
@@ -26,17 +32,23 @@ const EVICTION_THRESHOLD := 20
 const CREDIT_LIMIT := 300_000
 const INTEREST_RATE := 0.006
 const CURRENT_MODEL := -2
-const BILL_FIELDS := ["revenue", "facility_income", "long_contract_income", "costs", "net", "hardware", "energy", "site", "ads", "interest", "boost", "overhead", "maintenance", "wages", "kwh"]
+const BILL_FIELDS := ["revenue", "facility_income", "long_contract_income", "review_fee", "costs", "net", "hardware", "energy", "site", "ads", "interest", "boost", "overhead", "maintenance", "wages", "kwh"]
 const SAVED_FIELDS := [
 	"day", "cash", "debt", "delivered", "trained", "location", "grid_reserved", "construction_days",
 	"tenant_index", "tenant_days", "tenant_total", "campaign", "price", "awareness", "public_favor",
 	"ad_pressure", "boosting", "trial_offered", "neighbors", "quiet", "finished", "end_reason",
 	"leased", "owned", "bought_on", "installed", "jobs", "racks", "history", "customers",
 	"month_closed", "crew", "crew_wages", "crew_dispatched", "auto_dispatch", "long_contract_slot", "long_contract_signed_day",
+	"review_started_on", "listing_offer",
 ]
 
 enum Service { SINGLE, MULTI, TRAINING, RENTAL }
 enum Site { HOME, SHARED, PARK, FULL, OWNED }
+
+const LISTING_OFFERS := [
+	{"name": "稳健发行", "proceeds": 300_000, "cash": 150_000, "profit": 100_000, "concentration": 50},
+	{"name": "扩大募资", "proceeds": 600_000, "cash": 500_000, "profit": 350_000, "concentration": 35},
+]
 
 const HARDWARE := [
 	{"key": "a100", "name": "A100 80GB", "vram": 80, "speed": 20, "parallel": 12, "rent": 6_000, "price": 69_000, "maintenance": 500, "sale_site": Site.SHARED, "idle_kw": 0.17, "load_kw": 0.42, "idle_db": 38, "load_db": 47},
@@ -159,6 +171,8 @@ var crew_dispatched := 0
 var auto_dispatch := false
 var long_contract_slot := -1
 var long_contract_signed_day := 0
+var review_started_on := 0
+var listing_offer := -1
 
 
 func _init() -> void:
@@ -178,14 +192,20 @@ func snapshot() -> Dictionary:
 
 
 func restore_snapshot(state: Dictionary) -> bool:
-	var legacy := not state.has("long_contract_slot") and not state.has("long_contract_signed_day")
-	if legacy:
+	var before_contract := not state.has("long_contract_slot") and not state.has("long_contract_signed_day")
+	var before_listing := not state.has("review_started_on") and not state.has("listing_offer")
+	if before_contract:
 		long_contract_slot = -1
 		long_contract_signed_day = 0
+	if before_listing:
+		review_started_on = 0
+		listing_offer = -1
 	for field in SAVED_FIELDS:
 		var value: Variant = state.get(field)
 		var original: Variant = get(field)
-		if legacy and field in ["long_contract_slot", "long_contract_signed_day"]:
+		if before_contract and field in ["long_contract_slot", "long_contract_signed_day"]:
+			continue
+		if before_listing and field in ["review_started_on", "listing_offer"]:
 			continue
 		if typeof(value) != typeof(original):
 			return false
@@ -196,29 +216,33 @@ func restore_snapshot(state: Dictionary) -> bool:
 			original.assign(value.duplicate(true))
 		else:
 			set(field, value.duplicate(true) if value is Dictionary else value)
-	if legacy:
-		if day >= LONG_CONTRACT_FIRST_DAY:
-			return false
-		if day == LONG_CONTRACT_FIRST_DAY - 1 and month_closed and cash > 0 and finished and end_reason == "complete":
-			finished = false
-			end_reason = ""
+	var previous_final_day := DAYS_PER_MONTH * (2 if before_contract else LONG_CONTRACT_MONTH)
+	if (before_listing and day > previous_final_day) or (before_contract and day >= LONG_CONTRACT_FIRST_DAY):
+		return false
+	if before_listing and day == previous_final_day and month_closed and cash > 0 and finished and end_reason == "complete":
+		finished = false
+		end_reason = ""
 	return valid_snapshot()
 
 
 func valid_snapshot() -> bool:
-	if day < 1 or day > MAX_DAY or location < Site.HOME or location > Site.OWNED:
+	if day < 1 or location < Site.HOME or location > Site.OWNED:
 		return false
 	if campaign < 0 or campaign >= CAMPAIGNS.size() or price < 0 or price >= PRICES.size():
 		return false
 	if crew < 0 or crew >= CREWS.size() or tenant_index < -1 or tenant_index >= TENANCIES.size():
 		return false
-	if not end_reason in ["", "insolvent", "evicted", "complete"] or finished != (not end_reason.is_empty()):
+	if not end_reason in ["", "insolvent", "evicted", "listed"] or finished != (not end_reason.is_empty()):
 		return false
-	if won() and (day != MAX_DAY or cash <= 0):
+	if review_started_on != 0 and (review_started_on <= DAYS_PER_MONTH * (REVIEW_CHAPTER - 1) or review_started_on > day):
+		return false
+	if won() and (listing_offer < 0 or listing_offer >= LISTING_OFFERS.size() or chapter() != CHAPTER_COUNT or not month_closed or not review_ready() or cash <= 0):
+		return false
+	if not won() and listing_offer != -1:
 		return false
 	if history.size() != (day if finished or month_closed else day - 1):
 		return false
-	if month_closed != (day_of_month() == DAYS_PER_MONTH and history.size() == day) or (day == MAX_DAY and awaiting_next_chapter()):
+	if month_closed != (day_of_month() == DAYS_PER_MONTH and history.size() == day):
 		return false
 	for index in range(history.size()):
 		var report := history[index]
@@ -227,8 +251,16 @@ func valid_snapshot() -> bool:
 		for field in BILL_FIELDS:
 			if field == "long_contract_income" and index + 1 < LONG_CONTRACT_FIRST_DAY and not report.has(field):
 				continue
+			if field == "review_fee" and index < DAYS_PER_MONTH * LONG_CONTRACT_MONTH and not report.has(field):
+				continue
 			if not report.get(field) is int:
 				return false
+		if index >= DAYS_PER_MONTH * LONG_CONTRACT_MONTH:
+			if not report.get("client_revenue") is Dictionary:
+				return false
+			for name in report.client_revenue:
+				if not name is String or not report.client_revenue[name] is int or report.client_revenue[name] <= 0:
+					return false
 	if racks.size() > rack_limit() or not valid_equipment():
 		return false
 	if long_contract_signed_day == 0:
@@ -290,10 +322,14 @@ func property_value() -> int:
 
 
 func won() -> bool:
-	return end_reason == "complete"
+	return end_reason == "listed"
 
 
 func chapter() -> int:
+	return mini(month(), CHAPTER_COUNT)
+
+
+func month() -> int:
 	return floori(float(day - 1) / DAYS_PER_MONTH) + 1
 
 
@@ -301,16 +337,16 @@ func day_of_month() -> int:
 	return (day - 1) % DAYS_PER_MONTH + 1
 
 
-func awaiting_next_chapter() -> bool:
+func awaiting_next_month() -> bool:
 	return month_closed and not finished
 
 
 func move_at_month_end_issue() -> String:
-	return location_issue(Site.SHARED) if awaiting_next_chapter() and chapter() == 1 else "可在第一章结算时选择托管机房。"
+	return location_issue(Site.SHARED) if awaiting_next_month() and chapter() == 1 else "可在第一章结算时选择托管机房。"
 
 
-func advance_chapter(move_to_shared: bool) -> String:
-	if not awaiting_next_chapter():
+func advance_month(move_to_shared: bool) -> String:
+	if not awaiting_next_month():
 		return "当前无法进入下一章。"
 	if move_to_shared:
 		var issue := move_at_month_end_issue()
@@ -319,6 +355,81 @@ func advance_chapter(move_to_shared: bool) -> String:
 		move_to(Site.SHARED)
 	month_closed = false
 	advance_day()
+	return ""
+
+
+func start_listing_review() -> String:
+	if finished or chapter() < REVIEW_CHAPTER or month_closed:
+		return "请在第五章开始后的经营日安排审阅。"
+	if review_started_on > 0:
+		return "审阅已经安排。"
+	review_started_on = day
+	return ""
+
+
+func review_ready() -> bool:
+	return review_started_on > 0 and history.size() >= review_started_on + REVIEW_DAYS - 1
+
+
+func listing_metrics() -> Dictionary:
+	var last_closed_month := month() if month_closed else month() - 1
+	var clients := {}
+	var deliveries := 0
+	var profit := 0
+	var revenue := 0
+	var first_month := maxi(LONG_CONTRACT_MONTH + 1, last_closed_month - 1)
+	for index in range((first_month - 1) * DAYS_PER_MONTH, last_closed_month * DAYS_PER_MONTH):
+		var report := history[index]
+		deliveries += int(report.completed)
+		profit += int(report.net)
+		revenue += int(report.revenue)
+		for name in report.get("client_revenue", {}):
+			clients[name] = int(clients.get(name, 0)) + int(report.client_revenue[name])
+	var largest := 0
+	var dominant_client := ""
+	for name in clients:
+		if int(clients[name]) > largest:
+			largest = int(clients[name])
+			dominant_client = name
+	return {
+		"profit": profit, "net_cash": cash - debt, "clients": clients.size(), "deliveries": deliveries,
+		"concentration": ceili(100.0 * largest / revenue) if revenue > 0 else 100, "dominant_client": dominant_client,
+	}
+
+
+func listing_issue(index: int) -> String:
+	if index < 0 or index >= LISTING_OFFERS.size():
+		return "请选择可用的发行方案。"
+	if finished or chapter() < CHAPTER_COUNT or not month_closed:
+		return "最终章的月末结算后可以申请发行。"
+	if not review_ready():
+		return "需要先完成 %d 天的上市审阅。" % REVIEW_DAYS
+	var offer: Dictionary = LISTING_OFFERS[index]
+	var metrics := listing_metrics()
+	if int(metrics.profit) < int(offer.profit):
+		return "最近两个月的经营利润不足。"
+	if int(metrics.net_cash) < int(offer.cash) or 2 * debt > cash:
+		return "扣除贷款后的现金不足，或贷款余额超过现金的一半。"
+	if int(metrics.deliveries) < LISTING_DELIVERIES or int(metrics.clients) < LISTING_CLIENTS:
+		return "近期交付量或付费客户数不足。"
+	if int(metrics.concentration) > int(offer.concentration):
+		return "最大客户的营收占比过高。"
+	if construction_days > 0 or tenant_days > 0:
+		return "请先完成在建机房和分区租约。"
+	for job in jobs:
+		if not job.is_empty():
+			return "请先交付仍在运行的任务。"
+	return ""
+
+
+func complete_listing(index: int) -> String:
+	var issue := listing_issue(index)
+	if not issue.is_empty():
+		return issue
+	listing_offer = index
+	cash += int(LISTING_OFFERS[index].proceeds)
+	end_reason = "listed"
+	finished = true
 	return ""
 
 
@@ -350,7 +461,7 @@ func service_open(service: int) -> bool:
 
 func orders() -> Array[Dictionary]:
 	var offers: Array[Dictionary] = []
-	if finished or awaiting_next_chapter():
+	if finished or awaiting_next_month():
 		return offers
 	if trial_offered:
 		offers.append({
@@ -445,7 +556,7 @@ func marketing_forecast(trials_completed: int) -> Dictionary:
 func location_issue(index: int) -> String:
 	if finished or index < Site.SHARED or index > Site.FULL:
 		return "当前无法签署这份机房协议。"
-	if day <= DAYS_PER_MONTH and not awaiting_next_chapter():
+	if day <= DAYS_PER_MONTH and not awaiting_next_month():
 		return "第一个月结算后，可以选择搬入托管机房。"
 	var offer: Dictionary = LOCATIONS[index]
 	if index <= location:
@@ -460,7 +571,7 @@ func location_issue(index: int) -> String:
 
 
 func sign_location(index: int) -> String:
-	if awaiting_next_chapter():
+	if awaiting_next_month():
 		return "请在月末选择下个月的场地。"
 	var issue := location_issue(index)
 	if not issue.is_empty():
@@ -496,8 +607,6 @@ func start_construction() -> String:
 		return "当前无法启动新的机房建设。"
 	if project_power_mw() < BUILD_POWER_MW:
 		return "自建机房需要至少 16 GW 的已签约接入容量。"
-	if day + BUILD_DAYS + int(TENANCIES[0].days) - 1 > MAX_DAY:
-		return "剩余经营日不足以完工并交付最短的出租协议。"
 	if cash < BUILD_COST:
 		return "现金不足以支付建造费。"
 	cash -= BUILD_COST
@@ -527,18 +636,6 @@ func sign_tenant(index: int) -> String:
 	if market_locked():
 		return "请在今天派单前签署租约，避免变更已承诺的吞吐。"
 	var offer: Dictionary = TENANCIES[index]
-	var days_remaining := MAX_DAY - day + 1
-	if int(offer.days) > days_remaining:
-		return "经营期内无法履行完整的租约。"
-	var limited := throughput_factor(int(offer.power_gw))
-	for slot in range(jobs.size()):
-		var job := jobs[slot]
-		if not job.is_empty():
-			var term := int(offer.days)
-			var possible := term * capacity(slot, int(job.order.type), limited)
-			possible += (days_remaining - term) * capacity(slot, int(job.order.type))
-			if int(job.remaining) > possible:
-				return "签约会导致正在执行的微调无法在经营期内完成。"
 	tenant_index = index
 	tenant_days = int(offer.days)
 	return ""
@@ -807,8 +904,6 @@ func assignment_issue(slot: int, order: Dictionary, selected_model: int = CURREN
 			return "此单指定 %s，请在配卡时选择该模型。" % MODELS[order.requirement].name
 		if int(MODELS[model].vram) + TRAINING_VRAM > int(HARDWARE[slot].vram):
 			return "微调还需 %d GB 显存，这台设备的显存不足。" % TRAINING_VRAM
-		if int(order.work) > throughput * (MAX_DAY - day + 1):
-			return "这台设备无法在经营期内完成微调。"
 	else:
 		if service != Service.RENTAL and int(MODELS[model].quality) < int(order.requirement):
 			return "当前模型的质量低于订单要求。"
@@ -941,10 +1036,15 @@ func forecast() -> Dictionary:
 	var trials := 0
 	var facility_income := 0
 	var long_contract_income := LONG_CONTRACT_RATE if long_contract_active() else 0
-	var costs := {"hardware": 0, "energy": 0, "site": 0, "ads": 0, "boost": 0, "interest": 0, "overhead": 0, "maintenance": 0, "wages": 0}
+	var client_revenue := {}
+	var costs := {"hardware": 0, "energy": 0, "site": 0, "ads": 0, "boost": 0, "interest": 0, "overhead": 0, "maintenance": 0, "wages": 0, "review_fee": 0}
 	var use := utilities()
-	if not finished and not awaiting_next_chapter():
+	if not finished and not awaiting_next_month():
 		facility_income = int(tenant_contract().get("daily", 0))
+		if facility_income > 0:
+			client_revenue[tenant_contract().name] = facility_income
+		if long_contract_income > 0:
+			client_revenue[LONG_CONTRACT_CLIENT] = long_contract_income
 		for slot in range(jobs.size()):
 			var job := jobs[slot]
 			if not job.is_empty() and int(job.remaining) <= capacity(slot, int(job.order.type)):
@@ -952,6 +1052,8 @@ func forecast() -> Dictionary:
 					trials += 1
 				else:
 					revenue += int(job.order.reward)
+					var client: String = job.order.title
+					client_revenue[client] = int(client_revenue.get(client, 0)) + int(job.order.reward)
 					completed += 1
 					if int(job.order.type) == Service.TRAINING:
 						training += 1
@@ -966,17 +1068,19 @@ func forecast() -> Dictionary:
 		costs.boost = BOOST_COST if boosting else 0
 		costs.interest = ceili(debt * INTEREST_RATE)
 		costs.overhead = OPERATING_COST
+		if day == review_started_on:
+			costs.review_fee = REVIEW_FEE
 	var total := 0
 	for cost in costs.values():
 		total += int(cost)
 	return {
 		"revenue": revenue + facility_income + long_contract_income, "facility_income": facility_income,
-		"long_contract_income": long_contract_income, "costs": total,
+		"long_contract_income": long_contract_income, "costs": total, "client_revenue": client_revenue,
 		"net": revenue + facility_income + long_contract_income - total, "completed": completed, "trials": trials,
 		"training": training, "hardware": costs.hardware, "energy": costs.energy,
 		"site": costs.site, "ads": costs.ads, "interest": costs.interest,
 		"boost": costs.boost, "overhead": costs.overhead, "marketing": marketing_forecast(trials),
-		"maintenance": costs.maintenance, "wages": costs.wages,
+		"maintenance": costs.maintenance, "wages": costs.wages, "review_fee": costs.review_fee,
 		"noise": use.noise, "goodwill": use.goodwill, "kwh": use.kwh,
 	}
 
@@ -986,7 +1090,7 @@ func monthly_bill(month := 0) -> Dictionary:
 	for field in BILL_FIELDS:
 		bill[field] = 0
 	if month == 0:
-		month = chapter()
+		month = self.month()
 	var first_day := (month - 1) * DAYS_PER_MONTH + 1
 	var last_day := month * DAYS_PER_MONTH
 	for report in history:
@@ -998,12 +1102,13 @@ func monthly_bill(month := 0) -> Dictionary:
 
 
 func settle() -> Dictionary:
-	if finished or awaiting_next_chapter():
+	if finished or awaiting_next_month():
 		return {}
 	if auto_dispatch:
 		dispatch_by_crew()
 	var report := forecast()
 	report["day"] = day
+	report["location"] = location
 	report["crew_orders"] = crew_dispatched
 	var results: Array[Dictionary] = []
 	for slot in range(jobs.size()):
@@ -1047,8 +1152,6 @@ func settle() -> Dictionary:
 		end_reason = "insolvent"
 	elif location == 0 and neighbors <= EVICTION_THRESHOLD:
 		end_reason = "evicted"
-	elif day == MAX_DAY:
-		end_reason = "complete"
 	finished = not end_reason.is_empty()
 	if not finished and not month_closed:
 		advance_day()
