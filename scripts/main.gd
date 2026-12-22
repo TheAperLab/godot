@@ -24,6 +24,9 @@ const SLOT_COLORS := [BLUE, ORANGE, VIOLET]
 const NAV := Color("#29463c")
 const NAV_INK := Color("#f9efce")
 const NAV_HOVER := Color("#466757")
+const LIN_LAN := "林岚 · 工作室统筹"
+const XU_ZHOU := "许舟 · 楼上邻居"
+const ZHOU_HENG := "周衡 · 托管机房值班主管"
 
 enum Tutorial { OFF, CABINET, DEVICE, ACQUISITION, ORDER, DISPATCH, ADVANCE }
 
@@ -36,6 +39,7 @@ var modal: ColorRect
 var dialog_dismissible := true
 var save_failed := false
 var intro_pending := false
+var chapter_brief_pending := false
 var tutorial_enabled := false
 var yard_view: YardView
 var focused_slot := 0
@@ -560,6 +564,9 @@ func show_menu() -> void:
 	var help := action("玩法说明", "default")
 	help.pressed.connect(show_help)
 	content.add_child(help)
+	var story := action("故事回顾", "default")
+	story.pressed.connect(show_story_recap)
+	content.add_child(story)
 	if tutorial_enabled:
 		var skip := action("跳过新手引导", "plain")
 		skip.pressed.connect(finish_intro.bind(false))
@@ -653,6 +660,7 @@ func update_status(issue: String, success: String) -> void:
 
 
 func close_day() -> void:
+	var had_deliveries := game.delivered > 0
 	var report := game.settle()
 	if report.is_empty():
 		return
@@ -670,7 +678,7 @@ func close_day() -> void:
 	if report.get("facility_opened", false):
 		message = "自建机房已投运。可签分区租约，也可保留全量自营吞吐。"
 		message_is_error = false
-	var first_delivery := tutorial_enabled and game.delivered > 0
+	var first_delivery := not had_deliveries and game.delivered > 0
 	if first_delivery:
 		tutorial_enabled = false
 	autosave()
@@ -680,11 +688,16 @@ func close_day() -> void:
 	elif game.awaiting_next_chapter():
 		show_chapter_end()
 	elif first_delivery:
-		show_first_delivery()
+		show_first_delivery(report.results)
 
 
-func show_first_delivery() -> void:
-	var content := open_dialog("首单已交付", 460)
+func show_first_delivery(results: Array) -> void:
+	var content := open_dialog("首单已交付", 512)
+	for result in results:
+		if result.text == "已交付":
+			content.add_child(words("客户：%s" % result.title, 15, INK, true))
+			break
+	story_line(content, LIN_LAN, "刚收到交付确认。下次有人问我，谁能把活按时跑完，我就把你的联系方式给他。")
 	content.add_child(paragraph("客户的费用已经记入账本。订单每天交付，收入和经营开支在月末统一收付。"))
 	var ledger := action("查看账本", "default")
 	ledger.pressed.connect(show_ledger)
@@ -700,11 +713,13 @@ func show_chapter_end() -> void:
 	ledger_pair(content, "本月经营净额", signed_money(bill.net), delta_color(bill.net), true)
 	ledger_pair(content, "结算后现金", money(game.cash), INK, true)
 	ledger_pair(content, "累计交付 · 客户", "%d 单 · %d 位" % [game.delivered, game.customers.size()], INK)
+	story_line(content, LIN_LAN, "账本有了。下个月有些客户还会回来，你得决定给他们留多少机位，也得给自己留够付账的钱。")
 	content.add_child(paragraph("现金、贷款、设备和客户会带入第二章。搬迁时机柜和显卡一起搬走。"))
 	var stay := action("留在家里，开始第二章", "default")
 	stay.custom_minimum_size.y = 45
 	stay.pressed.connect(begin_second_chapter.bind(false))
 	content.add_child(stay)
+	content.add_child(paragraph("免场租 · 仍限两台机柜 · 噪音会影响邻里好感", 12))
 	var shared: Dictionary = Business.LOCATIONS[Business.Site.SHARED]
 	var moving := action("搬入托管机房，开始第二章", "primary")
 	moving.custom_minimum_size.y = 45
@@ -724,10 +739,36 @@ func show_chapter_end() -> void:
 
 func begin_second_chapter(move_to_shared: bool) -> void:
 	var issue := game.advance_chapter(move_to_shared)
+	if issue.is_empty():
+		chapter_brief_pending = true
 	close_dialog()
 	update_status(issue, "已搬入托管机房，第二章开始。" if move_to_shared else "继续在家经营，第二章开始。")
 	if not issue.is_empty():
 		show_chapter_end()
+	else:
+		show_second_chapter_brief()
+
+
+func show_second_chapter_brief() -> void:
+	var home := game.location == Business.Site.HOME
+	var content := open_dialog("第二章 · %s" % ("把两台用好" if home else "第一次扩容"), 528, false)
+	if home:
+		story_line(content, XU_ZHOU, "看见你还在楼下。两台机柜一起忙，楼板都跟着嗡。真要接大活，咱们先想个办法。")
+		content.add_child(paragraph("留在家里省下场租，两台机柜要优先留给回报合适的单子。静音能缓解投诉，吞吐也会下降。"))
+	else:
+		story_line(content, ZHOU_HENG, "门禁卡给你，你的机柜可以直接入场。这里还有空位，上新设备之前先算算，这个月靠什么把租金赚回来。")
+		content.add_child(paragraph("托管场地最多可放六台机柜。符合条件后可以接并发订单，场租和电费会一起记入账本。"))
+	var onward := action("开始第二章", "primary")
+	onward.pressed.connect(finish_chapter_brief)
+	content.add_child(onward)
+	onward.grab_focus()
+
+
+func finish_chapter_brief() -> void:
+	chapter_brief_pending = false
+	close_dialog()
+	autosave()
+	render()
 
 
 func show_configuration(slot: int) -> void:
@@ -1137,6 +1178,7 @@ func help_step(parent: VBoxContainer, number: String, title: String, explanation
 func save_ui() -> Dictionary:
 	return {
 		"intro_pending": intro_pending, "tutorial_enabled": tutorial_enabled,
+		"chapter_brief_pending": chapter_brief_pending,
 		"selected_order": selected.get("id", ""), "focused_slot": focused_slot,
 	}
 
@@ -1273,6 +1315,7 @@ func continue_game(saved: Dictionary, from_manual := false) -> void:
 	game = saved.game
 	var ui: Dictionary = saved.get("ui", {})
 	intro_pending = ui.get("intro_pending") == true and game.day == 1 and not game.finished
+	chapter_brief_pending = ui.get("chapter_brief_pending") == true and game.chapter() == 2 and game.day_of_month() == 1 and not game.finished
 	tutorial_enabled = ui.get("tutorial_enabled") == true
 	var saved_slot: Variant = ui.get("focused_slot")
 	focused_slot = clampi(saved_slot, 0, Business.HARDWARE.size() - 1) if saved_slot is int else 0
@@ -1289,6 +1332,8 @@ func continue_game(saved: Dictionary, from_manual := false) -> void:
 	render()
 	if intro_pending:
 		show_intro()
+	elif chapter_brief_pending:
+		show_second_chapter_brief()
 	elif game.awaiting_next_chapter():
 		show_chapter_end()
 	elif game.finished:
@@ -1316,6 +1361,7 @@ func start_again() -> void:
 	message = ""
 	message_is_error = false
 	intro_pending = true
+	chapter_brief_pending = false
 	tutorial_enabled = false
 	autosave()
 	render()
@@ -1325,8 +1371,8 @@ func start_again() -> void:
 func show_intro() -> void:
 	var content := open_dialog("前情提要", 540, false)
 	content.add_child(words("第一章 · 家中起步", 17, INK, true))
-	content.add_child(paragraph("附近的小团队想租用算力，预算却够不上大机房。你决定拿出 %s，从家里腾出两个机柜位，试着接下这些订单。" % money(Business.STARTING_CASH), 15))
-	content.add_child(paragraph("先交付第一单，再把生意撑过这个月。月底结算后，你可以留在家里，也可以租下托管机房。", 14))
+	story_line(content, LIN_LAN, "工作室又有个镜头没渲完。大机房的报价要整包买，我们只需要几台卡。你要真能按时交付，我就帮你介绍客户。")
+	content.add_child(paragraph("你拿出 %s，在家里腾出两个机柜位。先做完第一单，再把第一个月的账算清。" % money(Business.STARTING_CASH), 15))
 	var start := action("开始新手引导", "primary")
 	start.custom_minimum_size.y = 44
 	start.pressed.connect(finish_intro.bind(true))
@@ -1346,6 +1392,33 @@ func finish_intro(with_guide: bool) -> void:
 		message_is_error = false
 	autosave()
 	render()
+
+
+func show_story_recap() -> void:
+	var content := open_dialog("故事回顾", 548)
+	content.add_child(words("第一章 · 家中起步", 16, INK, true))
+	content.add_child(paragraph("林岚的工作室缺短期算力，你拿出积蓄在家开工。每一次按时交付，都可能换来一句推荐和下一张订单。"))
+	if game.chapter() > 1:
+		content.add_child(words("第二章 · 扩大经营", 16, INK, true))
+		if game.location == Business.Site.HOME:
+			content.add_child(paragraph("你还守着家里的机柜，靠挑单和复购养活这门生意。楼上的许舟提醒你，邻居也会为扩张付出代价。"))
+		else:
+			content.add_child(paragraph("公司走出家门，迁入%s。增加机位换来更多业务机会，也带来了新的账单。" % game.venue().name))
+		story_line(content, LIN_LAN, "从两台机柜到一家能让客户放心的公司，得把每笔收入写清楚。以后要是想上市，这些账和交付记录就是你的底稿。")
+	var back := action("继续经营" if not game.finished else "返回结果", "primary")
+	back.pressed.connect(show_results if game.finished else close_dialog)
+	content.add_child(back)
+
+
+func story_line(parent: VBoxContainer, speaker: String, text: String) -> void:
+	var card := panel(SOFT, BORDER, 4)
+	parent.add_child(card)
+	var inset := margin(11, 8, 11, 9)
+	card.add_child(inset)
+	var lines := column(3)
+	inset.add_child(lines)
+	lines.add_child(words(speaker, 12, GREEN, true))
+	lines.add_child(paragraph(text, 14, INK))
 
 
 func show_history(month := 0) -> void:
@@ -1402,6 +1475,12 @@ func show_results() -> void:
 		content.add_child(paragraph("邻里好感降到 %d。下轮可以开静音、少租设备或提前搬进机房。" % game.neighbors))
 	elif not won:
 		content.add_child(paragraph("第 %d 个月结算后现金不足。结算后现金大于 ¥0 才能继续。" % game.chapter()))
+	if won:
+		var outlook := "第二个月赚到了钱。接下来，试着让这份利润在更多客户和更大的场地里也站得住。" if int(game.monthly_bill().net) > 0 else "现金还够转，可这个月的经营账是亏的。要走得更远，先找出哪些订单真的在替你赚钱。"
+		story_line(content, LIN_LAN, outlook)
+		var story := action("回顾公司起步", "default")
+		story.pressed.connect(show_story_recap)
+		content.add_child(story)
 	var again := action("再玩一局", "primary")
 	again.pressed.connect(show_reset)
 	content.add_child(again)
