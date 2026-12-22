@@ -1,7 +1,9 @@
 extends RefCounted
 
 const STARTING_CASH := 200_000
-const MAX_DAY := 30
+const DAYS_PER_MONTH := 30
+const CHAPTER_COUNT := 2
+const MAX_DAY := DAYS_PER_MONTH * CHAPTER_COUNT
 const OPERATING_COST := 7_000
 const HOME_RACK_LIMIT := 2
 const RACK_PRICE := 8_000
@@ -19,6 +21,14 @@ const EVICTION_THRESHOLD := 20
 const CREDIT_LIMIT := 300_000
 const INTEREST_RATE := 0.006
 const CURRENT_MODEL := -2
+const BILL_FIELDS := ["revenue", "facility_income", "costs", "net", "hardware", "energy", "site", "ads", "interest", "boost", "overhead", "maintenance", "wages", "kwh"]
+const SAVED_FIELDS := [
+	"day", "cash", "debt", "delivered", "trained", "location", "grid_reserved", "construction_days",
+	"tenant_index", "tenant_days", "tenant_total", "campaign", "price", "awareness", "public_favor",
+	"ad_pressure", "boosting", "trial_offered", "neighbors", "quiet", "finished", "end_reason",
+	"leased", "owned", "bought_on", "installed", "jobs", "racks", "history", "customers",
+	"month_closed", "crew", "crew_wages", "crew_dispatched", "auto_dispatch",
+]
 
 enum Service { SINGLE, MULTI, TRAINING, RENTAL }
 enum Site { HOME, SHARED, PARK, FULL, OWNED }
@@ -136,6 +146,7 @@ var installed: Array[int] = []
 var jobs: Array[Dictionary] = []
 var racks: Array[int] = []
 var history: Array[Dictionary] = []
+var customers: Dictionary = {}
 var month_closed := false
 var crew := 0
 var crew_wages := 0
@@ -152,6 +163,92 @@ func _init() -> void:
 		jobs.append({})
 
 
+func snapshot() -> Dictionary:
+	var state := {}
+	for field in SAVED_FIELDS:
+		state[field] = get(field)
+	return state.duplicate(true)
+
+
+func restore_snapshot(state: Dictionary) -> bool:
+	for field in SAVED_FIELDS:
+		var value: Variant = state.get(field)
+		var original: Variant = get(field)
+		if typeof(value) != typeof(original):
+			return false
+		if original is Array:
+			for element in value:
+				if typeof(element) != original.get_typed_builtin():
+					return false
+			original.assign(value.duplicate(true))
+		else:
+			set(field, value.duplicate(true) if value is Dictionary else value)
+	return valid_snapshot()
+
+
+func valid_snapshot() -> bool:
+	if day < 1 or day > MAX_DAY or location < Site.HOME or location > Site.OWNED:
+		return false
+	if campaign < 0 or campaign >= CAMPAIGNS.size() or price < 0 or price >= PRICES.size():
+		return false
+	if crew < 0 or crew >= CREWS.size() or tenant_index < -1 or tenant_index >= TENANCIES.size():
+		return false
+	if not end_reason in ["", "insolvent", "evicted", "complete"] or finished != (not end_reason.is_empty()):
+		return false
+	if history.size() != (day if finished or month_closed else day - 1):
+		return false
+	if month_closed != (day_of_month() == DAYS_PER_MONTH and history.size() == day) or (day == MAX_DAY and awaiting_next_chapter()):
+		return false
+	for index in range(history.size()):
+		var report := history[index]
+		if report.get("day") != index + 1 or not report.get("completed") is int:
+			return false
+		for field in BILL_FIELDS:
+			if not report.get(field) is int:
+				return false
+	if racks.size() > rack_limit() or not valid_equipment():
+		return false
+	for customer in customers:
+		if not customer is String or not customers[customer] is int or customers[customer] < 1:
+			return false
+		var parts: PackedStringArray = customer.split(":")
+		if parts.size() != 2 or not parts[0].is_valid_int() or not parts[1].is_valid_int():
+			return false
+		var service := int(parts[0])
+		var contract := int(parts[1])
+		if service < 0 or service >= CONTRACTS.size() or contract < 0 or contract >= CONTRACTS[service].size():
+			return false
+	return true
+
+
+func valid_equipment() -> bool:
+	for fields in [leased, owned, bought_on, installed, jobs]:
+		if fields.size() != HARDWARE.size():
+			return false
+	for slot in racks:
+		if slot < -1 or slot >= HARDWARE.size():
+			return false
+	for slot in range(HARDWARE.size()):
+		if racks.count(slot) != (1 if device_active(slot) else 0) or (leased[slot] and owned[slot]):
+			return false
+		if installed[slot] < -1 or installed[slot] >= MODELS.size():
+			return false
+		var job := jobs[slot]
+		if job.is_empty():
+			continue
+		if not device_active(slot) or not job.get("remaining") is int or job.remaining <= 0 or not job.get("started") is bool or not job.get("order") is Dictionary:
+			return false
+		var order: Dictionary = job.order
+		if not order.get("id") is String or not order.get("title") is String:
+			return false
+		for field in ["day", "type", "work", "requirement", "reward", "parallel"]:
+			if not order.get(field) is int:
+				return false
+		if order.type < Service.SINGLE or order.type > Service.RENTAL or order.work < job.remaining:
+			return false
+	return true
+
+
 func net_worth() -> int:
 	var pending := 0 if month_closed else int(monthly_bill().net)
 	return cash - debt + pending + property_value() + equipment_value() + racks.size() * RACK_PRICE
@@ -163,6 +260,35 @@ func property_value() -> int:
 
 func won() -> bool:
 	return end_reason == "complete"
+
+
+func chapter() -> int:
+	return floori(float(day - 1) / DAYS_PER_MONTH) + 1
+
+
+func day_of_month() -> int:
+	return (day - 1) % DAYS_PER_MONTH + 1
+
+
+func awaiting_next_chapter() -> bool:
+	return month_closed and not finished
+
+
+func move_at_month_end_issue() -> String:
+	return location_issue(Site.SHARED) if awaiting_next_chapter() else "请先完成本月结算。"
+
+
+func advance_chapter(move_to_shared: bool) -> String:
+	if not awaiting_next_chapter():
+		return "当前无法进入下一章。"
+	if move_to_shared:
+		var issue := move_at_month_end_issue()
+		if not issue.is_empty():
+			return issue
+		move_to(Site.SHARED)
+	month_closed = false
+	advance_day()
+	return ""
 
 
 func venue() -> Dictionary:
@@ -193,7 +319,7 @@ func service_open(service: int) -> bool:
 
 func orders() -> Array[Dictionary]:
 	var offers: Array[Dictionary] = []
-	if finished:
+	if finished or awaiting_next_chapter():
 		return offers
 	if trial_offered:
 		offers.append({
@@ -211,18 +337,33 @@ func orders() -> Array[Dictionary]:
 	for index in range(count):
 		var kind := types[index % types.size()]
 		var catalog: Array = CONTRACTS[kind]
-		var source: Array = catalog[(day + index - 1) % catalog.size()]
-		offers.append({
-			"id": "%d-%d-%d" % [day, kind, index],
-			"day": day,
-			"title": source[0],
-			"type": kind,
-			"work": source[1],
-			"requirement": source[2],
-			"reward": roundi(int(source[3]) * (100 - int(PRICES[price].discount)) / 100.0),
-			"parallel": source[4] if source.size() > 4 else 0,
-		})
+		offers.append(quote_order(kind, (day + index - 1) % catalog.size(), index))
+	if chapter() > 1 and not customers.is_empty():
+		var offered: Array[String] = []
+		for order in offers:
+			offered.append(order.get("customer", ""))
+		var regulars := customers.keys()
+		regulars.sort()
+		for offset in range(regulars.size()):
+			var key: String = regulars[(day - 1 + offset) % regulars.size()]
+			var identity := key.split(":")
+			var kind := int(identity[0])
+			if service_open(kind) and not offered.has(key):
+				offers.append(quote_order(kind, int(identity[1]), count))
+				break
 	return offers
+
+
+func quote_order(service: int, contract_index: int, offer_index: int) -> Dictionary:
+	var customer := "%d:%d" % [service, contract_index]
+	var contract: Array = CONTRACTS[service][contract_index]
+	return {
+		"id": "%d-%d-%d" % [day, service, offer_index], "day": day,
+		"title": contract[0], "type": service, "work": contract[1], "requirement": contract[2],
+		"reward": roundi(int(contract[3]) * (100 - int(PRICES[price].discount)) / 100.0),
+		"parallel": contract[4] if contract.size() > 4 else 0,
+		"customer": customer, "returning": chapter() > 1 and customers.has(customer),
+	}
 
 
 func market_locked() -> bool:
@@ -270,9 +411,11 @@ func marketing_forecast(trials_completed: int) -> Dictionary:
 	return {"awareness": mini(100, awareness + exposure), "favor": clampi(public_favor + favor, 0, 100), "pressure": pressure}
 
 
-func sign_location(index: int) -> String:
+func location_issue(index: int) -> String:
 	if finished or index < Site.SHARED or index > Site.FULL:
 		return "当前无法签署这份机房协议。"
+	if day <= DAYS_PER_MONTH and not awaiting_next_chapter():
+		return "第一个月结算后，可以选择搬入托管机房。"
 	var offer: Dictionary = LOCATIONS[index]
 	if index <= location:
 		return "只能签署更大规模的机房协议。"
@@ -282,10 +425,23 @@ func sign_location(index: int) -> String:
 		return "交付 %d 单后，机房才会开放这份协议。" % int(offer.deals)
 	if cash < int(offer.signing_fee):
 		return "现金不足以支付签约费。"
-	cash -= int(offer.signing_fee)
+	return ""
+
+
+func sign_location(index: int) -> String:
+	if awaiting_next_chapter():
+		return "请在月末选择下个月的场地。"
+	var issue := location_issue(index)
+	if not issue.is_empty():
+		return issue
+	move_to(index)
+	return ""
+
+
+func move_to(index: int) -> void:
+	cash -= int(LOCATIONS[index].signing_fee)
 	location = index
 	quiet = false
-	return ""
 
 
 func project_power_mw() -> float:
@@ -638,7 +794,7 @@ func next_crew_assignment(offers: Array[Dictionary]) -> Dictionary:
 	var plan := {}
 	var best_daily := -1.0
 	var best_capacity := 0
-	var needs_cash := cash + int(forecast().net) <= 0
+	var needs_cash := day_of_month() == DAYS_PER_MONTH and cash + int(monthly_bill().net) + int(forecast().net) <= 0
 	for slot in range(jobs.size()):
 		if not device_active(slot) or not jobs[slot].is_empty():
 			continue
@@ -700,7 +856,7 @@ func forecast() -> Dictionary:
 	var facility_income := 0
 	var costs := {"hardware": 0, "energy": 0, "site": 0, "ads": 0, "boost": 0, "interest": 0, "overhead": 0, "maintenance": 0, "wages": 0}
 	var use := utilities()
-	if not finished:
+	if not finished and not awaiting_next_chapter():
 		facility_income = int(tenant_contract().get("daily", 0))
 		for slot in range(jobs.size()):
 			var job := jobs[slot]
@@ -737,20 +893,24 @@ func forecast() -> Dictionary:
 	}
 
 
-func monthly_bill() -> Dictionary:
-	var bill := {
-		"revenue": 0, "facility_income": 0, "costs": 0, "net": 0,
-		"hardware": 0, "energy": 0, "site": 0, "ads": 0, "interest": 0,
-		"boost": 0, "overhead": 0, "maintenance": 0, "wages": 0, "kwh": 0,
-	}
+func monthly_bill(month := 0) -> Dictionary:
+	var bill := {}
+	for field in BILL_FIELDS:
+		bill[field] = 0
+	if month == 0:
+		month = chapter()
+	var first_day := (month - 1) * DAYS_PER_MONTH + 1
+	var last_day := month * DAYS_PER_MONTH
 	for report in history:
+		if int(report.day) < first_day or int(report.day) > last_day:
+			continue
 		for item in bill:
 			bill[item] += int(report[item])
 	return bill
 
 
 func settle() -> Dictionary:
-	if finished:
+	if finished or awaiting_next_chapter():
 		return {}
 	if auto_dispatch:
 		dispatch_by_crew()
@@ -765,7 +925,10 @@ func settle() -> Dictionary:
 		job.remaining = maxi(0, int(job.remaining) - capacity(slot, int(job.order.type)))
 		if int(job.remaining) == 0:
 			var trial: bool = job.order.get("trial", false)
-			results.append({"title": job.order.title, "text": "试用完成" if trial else "已交付", "paid": not trial and day == MAX_DAY})
+			results.append({"title": job.order.title, "text": "试用完成" if trial else "已交付", "paid": not trial and day_of_month() == DAYS_PER_MONTH})
+			var customer: String = job.order.get("customer", "")
+			if not trial and not customer.is_empty():
+				customers[customer] = int(customers.get(customer, 0)) + 1
 			jobs[slot] = {}
 		else:
 			job.started = true
@@ -784,7 +947,7 @@ func settle() -> Dictionary:
 	ad_pressure = int(report.marketing.pressure)
 	neighbors = clampi(neighbors + int(report.goodwill), 0, 100)
 	history.append(report)
-	if day == MAX_DAY:
+	if day_of_month() == DAYS_PER_MONTH:
 		var bill := monthly_bill()
 		cash += int(bill.net)
 		month_closed = true
@@ -799,13 +962,17 @@ func settle() -> Dictionary:
 	elif day == MAX_DAY:
 		end_reason = "complete"
 	finished = not end_reason.is_empty()
-	if not finished:
-		day += 1
-		crew_wages = int(CREWS[crew].wage)
-		crew_dispatched = 0
-		if construction_days > 0:
-			construction_days -= 1
-			if construction_days == 0:
-				location = Site.OWNED
-				report["facility_opened"] = true
+	if not finished and not month_closed:
+		advance_day()
 	return report
+
+
+func advance_day() -> void:
+	day += 1
+	crew_wages = int(CREWS[crew].wage)
+	crew_dispatched = 0
+	if construction_days > 0:
+		construction_days -= 1
+		if construction_days == 0:
+			location = Site.OWNED
+			history.back()["facility_opened"] = true

@@ -6,6 +6,7 @@ var failures := 0
 
 func _initialize() -> void:
 	var game := Business.new()
+	game.day = Business.DAYS_PER_MONTH + 1
 	expect(game.orders().is_empty(), "Opening market has zero traffic")
 	expect(not game.service_open(Business.Service.SINGLE), "Opening business only rents compute")
 	expect(game.set_campaign(1).is_empty() and game.orders().size() == 2, "Community ad produces two offers")
@@ -28,7 +29,7 @@ func _initialize() -> void:
 	expect(game.forecast().site == 0 and game.forecast().energy > 0, "At home the utility bill has power but no site rent")
 	game.settle()
 
-	expect(game.day == 2 and game.delivered == 2, "Initial rentals delivered")
+	expect(game.day == Business.DAYS_PER_MONTH + 2 and game.delivered == 2, "Initial rentals delivered")
 	expect(game.service_open(Business.Service.SINGLE), "Two rental deliveries unlock model calls")
 	expect(not game.sign_location(1).is_empty(), "Colocation requires three deliveries")
 	expect(game.set_quiet(false).is_empty() and game.set_price(0).is_empty(), "Market and noise choices reset for the next day")
@@ -37,7 +38,7 @@ func _initialize() -> void:
 	place(game, 0, 0)
 	place(game, 1, 1)
 	game.settle()
-	expect(game.day == 3 and game.delivered == 4, "Eligible to enter colocation")
+	expect(game.day == Business.DAYS_PER_MONTH + 3 and game.delivered == 4, "Eligible to enter colocation")
 	expect(game.sign_location(1).is_empty(), "Colocation agreement becomes available")
 	expect(game.forecast().site == 5_000 and game.forecast().goodwill == 0, "Colocation charges site rent without neighbor loss")
 	expect(game.service_open(Business.Service.MULTI) and not game.service_open(Business.Service.TRAINING), "Colocation unlocks concurrency but not training")
@@ -54,7 +55,7 @@ func _initialize() -> void:
 	place(game, 2, 1)
 	place(game, 1, 2)
 	game.settle()
-	expect(game.day == 5 and game.delivered == 10, "Three types of orders counted consistently")
+	expect(game.day == Business.DAYS_PER_MONTH + 5 and game.delivered == 10, "Three types of orders counted consistently")
 	expect(game.sign_location(2).is_empty(), "Park agreement becomes available")
 	expect(float(game.venue().power_mw) > Business.TRAINING_GATE_MW and game.service_open(Business.Service.TRAINING), "Capacity above one GW opens training")
 	expect(game.set_model(2, 2).is_empty(), "Deploy Kimi K3.1 Pro")
@@ -80,6 +81,7 @@ func _initialize() -> void:
 	verify_racks()
 	verify_marketing()
 	verify_survival()
+	verify_campaign()
 	verify_staff_and_portfolio()
 	if failures == 0:
 		print("Business simulation smoke test passed.")
@@ -95,7 +97,7 @@ func verify_facility_growth(game: Business) -> void:
 	place(game, 0, 1)
 	place(game, 1, 2)
 	game.settle()
-	expect(game.day == 8 and game.delivered == Business.EXPANSION_DEALS, "Expansion is reachable from a fresh start by day eight")
+	expect(game.day == Business.DAYS_PER_MONTH + 8 and game.delivered == Business.EXPANSION_DEALS, "Expansion is reachable by day eight of the second month")
 	expect(game.reserve_grid().is_empty() and game.project_power_mw() == 16_000.0, "A separate grid reservation meets the inclusive threshold")
 	expect(game.location == Business.Site.PARK, "Reserving project power does not increase the current facility")
 	expect(game.borrow(120_000).is_empty(), "A loan bridges upfront expansion costs before monthly income arrives")
@@ -131,9 +133,10 @@ func verify_facility_growth(game: Business) -> void:
 			expect(game.release(slot).is_empty(), "A property operator can stop GPU rental before the final stretch")
 	while not game.finished:
 		game.settle()
-	expect(game.tenant_total == 274_000 and game.day == 30 and game.won(), "The full game can be won by expanding and collecting property rent")
+	expect(game.tenant_total == 274_000 and game.day == Business.MAX_DAY and game.won(), "The full game can be won by expanding and collecting property rent")
 
 	var whole_lease := Business.new()
+	whole_lease.day = Business.DAYS_PER_MONTH + 1
 	whole_lease.location = Business.Site.PARK
 	whole_lease.delivered = Business.EXPANSION_DEALS
 	expect(whole_lease.purchase_rack().is_empty(), "Prepare a cabinet for the whole-facility test")
@@ -155,6 +158,7 @@ func verify_racks() -> void:
 	expect(not game.purchase_rack().is_empty() and game.racks.size() == 2 and game.cash == remaining, "The third cabinet is blocked without a charge")
 	expect(game.lease(0).is_empty() and game.lease(1).is_empty() and not game.lease(2).is_empty() and game.cash == remaining, "One device per cabinet with rent deferred to month end")
 	expect(game.release(0).is_empty() and game.lease(2).is_empty() and game.racks == [2, 1], "Released equipment leaves a reusable cabinet without moving the other device")
+	game.day = Business.DAYS_PER_MONTH + 1
 	game.delivered = 3
 	expect(game.sign_location(Business.Site.SHARED).is_empty() and game.racks == [2, 1], "Cabinets and installed devices move with the operator")
 	expect(not game.purchase(3).is_empty() and game.purchase_rack().is_empty() and game.purchase(3).is_empty(), "Direct purchases also require an empty cabinet after expanding")
@@ -200,12 +204,12 @@ func verify_marketing() -> void:
 
 func verify_survival() -> void:
 	var idle := Business.new()
-	while idle.day < Business.MAX_DAY:
+	while idle.day < Business.DAYS_PER_MONTH:
 		idle.settle()
 	expect(idle.cash == Business.STARTING_CASH and not idle.month_closed and not idle.finished, "There is no daily cash deduction or insolvency before the last day")
-	expect(idle.monthly_bill().overhead == Business.OPERATING_COST * (Business.MAX_DAY - 1), "Fixed overhead accrues on every completed day")
+	expect(idle.monthly_bill().overhead == Business.OPERATING_COST * (Business.DAYS_PER_MONTH - 1), "Fixed overhead accrues on every completed day")
 	idle.settle()
-	expect(idle.end_reason == "insolvent" and idle.month_closed and idle.cash == Business.STARTING_CASH - Business.OPERATING_COST * Business.MAX_DAY, "All 30 days of idle overhead are deducted at month end")
+	expect(idle.end_reason == "insolvent" and idle.month_closed and idle.cash == Business.STARTING_CASH - Business.OPERATING_COST * Business.DAYS_PER_MONTH, "All 30 days of idle overhead are deducted at month end")
 	var revenue := Business.new()
 	expect(revenue.purchase_rack().is_empty() and revenue.lease(0).is_empty() and revenue.set_campaign(1).is_empty(), "Prepare a day with both revenue and costs")
 	place(revenue, 0, 0)
@@ -224,7 +228,7 @@ func verify_survival() -> void:
 	final.day = Business.MAX_DAY
 	final.cash = Business.OPERATING_COST + 1
 	final.settle()
-	expect(final.won() and final.cash == 1 and final.trained == 0, "A positive cash balance wins on day 30 without extra milestones")
+	expect(final.won() and final.cash == 1 and final.trained == 0, "A positive cash balance wins at the end of chapter two without extra milestones")
 	var zero := Business.new()
 	zero.day = Business.MAX_DAY
 	zero.cash = Business.OPERATING_COST
@@ -232,12 +236,77 @@ func verify_survival() -> void:
 	expect(zero.cash == 0 and not zero.won() and zero.end_reason == "insolvent", "Zero cash loses even on the last day")
 
 
+func verify_campaign() -> void:
+	var game := Business.new()
+	expect(game.chapter() == 1 and game.day_of_month() == 1 and game.location == Business.Site.HOME, "Chapter one opens at home")
+	expect(game.purchase_rack().is_empty() and game.lease(1).is_empty() and game.set_quiet(true).is_empty(), "Set up a quiet home route")
+	for index in range(Business.DAYS_PER_MONTH - 1):
+		run_campaign_day(game)
+	expect(game.day == Business.DAYS_PER_MONTH and game.location == Business.Site.HOME, "The first month stays at home")
+	expect(not game.sign_location(Business.Site.SHARED).is_empty(), "Moving requires closing the first month's ledger")
+	var cash_before := game.cash
+	var closing := run_campaign_day(game)
+	expect(game.awaiting_next_chapter() and not game.won(), "A profitable first month leads to the chapter choice")
+	expect(game.cash == cash_before + int(closing.month_bill.net) and game.settle().is_empty(), "The first bill is applied exactly once")
+	expect(not game.customers.is_empty() and game.delivered > 0, "Paid deliveries establish named returning customers")
+	var saved: Dictionary = bytes_to_var(var_to_bytes(game.snapshot()))
+	var staying := Business.new()
+	var moving := Business.new()
+	expect(staying.restore_snapshot(saved) and moving.restore_snapshot(saved), "A saved transition restores both routes")
+	expect(staying.awaiting_next_chapter() and staying.cash == game.cash and staying.settle().is_empty(), "Loading the chapter choice does not pay the same bill again")
+	var signing_fee := int(Business.LOCATIONS[Business.Site.SHARED].signing_fee)
+	var unfunded := Business.new()
+	expect(unfunded.restore_snapshot(saved), "Load the saved choice to verify an unaffordable move")
+	unfunded.cash = signing_fee - 1
+	expect(not unfunded.advance_chapter(true).is_empty() and unfunded.awaiting_next_chapter() and unfunded.cash == signing_fee - 1, "A failed move leaves cash and the chapter unchanged")
+	expect(staying.advance_chapter(false).is_empty() and staying.location == Business.Site.HOME and staying.rack_limit() == 2 and staying.quiet, "Staying keeps the household capacity and quiet mode")
+	expect(moving.advance_chapter(true).is_empty() and moving.location == Business.Site.SHARED and moving.rack_limit() == Business.HARDWARE.size(), "Moving opens the hosted capacity")
+	expect(staying.cash == game.cash and moving.cash == game.cash - signing_fee, "Only moving pays a signing fee")
+	for route in [staying, moving]:
+		expect(route.chapter() == 2 and route.day_of_month() == 1 and route.monthly_bill().costs == 0 and route.monthly_bill(1) == closing.month_bill, "Chapter two opens a fresh ledger and keeps the first month's bill")
+		expect(route.racks == game.racks and route.leased == game.leased and route.installed == game.installed and route.customers == game.customers and route.delivered == game.delivered, "Both routes carry devices, deployment and customers")
+		expect(not route.orders().filter(func(order: Dictionary) -> bool: return order.get("returning", false)).is_empty(), "Familiar customers return with new orders")
+	expect(moving.forecast().site == 5_000 and staying.forecast().site == 0, "Hosted rent starts only in chapter two")
+	expect(moving.purchase_rack().is_empty() and moving.lease(0).is_empty(), "The hosted route can add capacity")
+	for route in [staying, moving]:
+		for index in range(Business.DAYS_PER_MONTH):
+			if route.finished:
+				break
+			run_campaign_day(route)
+		expect(route.won() and route.day == Business.MAX_DAY and route.history.size() == Business.MAX_DAY, "Either route can finish both chapters")
+	var corrupt := saved.duplicate(true)
+	corrupt["racks"] = [99]
+	expect(not Business.new().restore_snapshot(corrupt), "An invalid saved cabinet assignment is rejected")
+
+
+func run_campaign_day(game: Business) -> Dictionary:
+	if game.orders().is_empty():
+		game.set_campaign(1)
+	for slot in range(Business.HARDWARE.size()):
+		if not game.device_active(slot):
+			continue
+		var best_order := {}
+		var best_model := Business.CURRENT_MODEL
+		for order in game.orders():
+			if int(order.reward) <= int(best_order.get("reward", 0)):
+				continue
+			var models: Array = [Business.CURRENT_MODEL] if order.type == Business.Service.RENTAL else [0, 1, 2]
+			for model in models:
+				if game.assignment_issue(slot, order, model).is_empty():
+					best_order = order
+					best_model = model
+					break
+		if not best_order.is_empty():
+			expect(game.assign(slot, best_order, best_model).is_empty(), "A checked campaign order can be assigned")
+	return game.settle()
+
+
 func verify_staff_and_portfolio() -> void:
 	var company := Business.new()
 	expect(not company.purchase(1).is_empty() and not company.set_crew(1).is_empty(), "Opening company has no GPU procurement or staff unlocked")
 	company.location = Business.Site.PARK
 	company.delivered = 10
-	company.day = 6
+	company.day = Business.DAYS_PER_MONTH + 6
 	company.cash = 650_000
 	expect(company.purchase_rack().is_empty() and company.purchase_rack().is_empty(), "Two cabinets can hold the rental and the purchased device")
 	expect(company.lease(1).is_empty() and company.set_model(1, 1).is_empty(), "Prepare a rented H100")
@@ -265,6 +334,7 @@ func verify_staff_and_portfolio() -> void:
 	expect(senior_day.wages == 7_500 and company.crew_dispatched == 0, "Senior payroll and daily assignment capacity settle separately")
 
 	var fleet := Business.new()
+	fleet.day = Business.DAYS_PER_MONTH + 1
 	fleet.location = Business.Site.PARK
 	fleet.delivered = Business.EXPANSION_DEALS
 	fleet.cash = 650_000

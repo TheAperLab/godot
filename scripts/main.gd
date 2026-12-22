@@ -2,6 +2,7 @@ extends Control
 
 const Business = preload("res://scripts/business.gd")
 const YardView = preload("res://scripts/yard_view.gd")
+const SaveStore = preload("res://scripts/save_store.gd")
 
 const WHITE := Color("#fff6dc")
 const INK := Color("#273d35")
@@ -30,6 +31,8 @@ var message := ""
 var message_is_error := false
 var screen: VBoxContainer
 var modal: ColorRect
+var dialog_dismissible := true
+var save_failed := false
 var yard_view: YardView
 var focused_slot := 0
 var normal_font: Font
@@ -48,6 +51,7 @@ func _ready() -> void:
 	emphasized.variation_embolden = 0.55
 	strong_font = emphasized
 	render()
+	show_title()
 
 
 func render() -> void:
@@ -100,16 +104,17 @@ func add_hud(overlay: VBoxContainer) -> void:
 	var day_panel := hud_panel(top)
 	var day_meter := column(4)
 	day_panel.add_child(day_meter)
-	var day_label := words("第 %02d / %d 天" % [game.day, Business.MAX_DAY], 19, INK, true)
+	var title := "第一章 · 家中起步" if game.chapter() == 1 else "第二章 · 扩大经营"
+	var day_label := words("%s  ·  第 %02d 天" % [title, game.day_of_month()], 17, INK, true)
 	day_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	day_meter.add_child(day_label)
 	var segments := row(3)
 	day_meter.add_child(segments)
-	for day_number in range(1, Business.MAX_DAY + 1):
+	for day_number in range(1, Business.DAYS_PER_MONTH + 1):
 		var tint := BORDER
-		if day_number < game.day or game.finished and day_number == game.day:
+		if day_number < game.day_of_month() or (game.finished or game.month_closed) and day_number == game.day_of_month():
 			tint = GREEN
-		elif day_number == game.day:
+		elif day_number == game.day_of_month():
 			tint = ORANGE
 		var block := panel(tint, Color.TRANSPARENT, 1)
 		block.custom_minimum_size = Vector2(5, 5)
@@ -144,9 +149,12 @@ func hud_panel(parent: HBoxContainer) -> HBoxContainer:
 func add_scene_notice(overlay: VBoxContainer) -> void:
 	var text := message
 	var ink := ORANGE if message_is_error else INK
-	if not game.finished:
+	if save_failed:
+		text = "自动存档失败，请检查存储权限。当前进度仍可继续。"
+		ink = ORANGE
+	elif not game.finished and not game.awaiting_next_chapter():
 		var forecast := game.forecast()
-		if game.day == Business.MAX_DAY and game.cash + int(game.monthly_bill().net) + int(forecast.net) <= 0:
+		if game.day_of_month() == Business.DAYS_PER_MONTH and game.cash + int(game.monthly_bill().net) + int(forecast.net) <= 0:
 			text = "按当前计划月末结算后现金不足。"
 			ink = ORANGE
 		elif game.location == Business.Site.HOME and game.neighbors + int(forecast.goodwill) <= Business.EVICTION_THRESHOLD:
@@ -174,20 +182,28 @@ func add_toolbar() -> void:
 	var buttons := row(9)
 	inset.add_child(buttons)
 	var orders := str(game.orders().size())
-	add_toolbar_button(buttons, "订单 %s" % orders, "mail", show_orders, game.finished)
-	add_toolbar_button(buttons, "机柜", "rack", show_rack_shop, game.finished)
-	add_toolbar_button(buttons, "设备", "device", show_devices)
-	add_toolbar_button(buttons, "获客", "trend", show_acquisition, game.finished)
-	add_toolbar_button(buttons, "场地", "site", show_locations, game.finished)
+	var locked := game.finished or game.awaiting_next_chapter()
+	add_toolbar_button(buttons, "订单 %s" % orders, "mail", show_orders, locked)
+	add_toolbar_button(buttons, "机柜", "rack", show_rack_shop, locked)
+	add_toolbar_button(buttons, "设备", "device", show_devices, game.awaiting_next_chapter())
+	add_toolbar_button(buttons, "获客", "trend", show_acquisition, locked)
+	add_toolbar_button(buttons, "场地", "site", show_locations, locked)
 	add_toolbar_button(buttons, "账本", "contract", show_ledger)
 	add_toolbar_button(buttons, "菜单", "menu", show_menu)
-	var next_label := "结束第 %d 天  →" % game.day
-	if game.day == Business.MAX_DAY:
+	var next_label := "结束第 %d 天  →" % game.day_of_month()
+	var next_action: Callable = close_day
+	if game.finished:
+		next_label = "查看本轮结果  →"
+		next_action = show_results
+	elif game.awaiting_next_chapter():
+		next_label = "进入第二章  →"
+		next_action = show_chapter_end
+	elif game.day_of_month() == Business.DAYS_PER_MONTH:
 		next_label = "月末结算  →"
-	var advance := action("查看本轮结果  →" if game.finished else next_label, "advance")
+	var advance := action(next_label, "advance")
 	advance.custom_minimum_size = Vector2(212, 58)
 	advance.add_theme_font_size_override("font_size", 18)
-	advance.pressed.connect(show_results if game.finished else close_day)
+	advance.pressed.connect(next_action)
 	buttons.add_child(advance)
 
 
@@ -273,6 +289,8 @@ func add_order(parent: VBoxContainer, order: Dictionary) -> void:
 	var tags := row(5)
 	details.add_child(tags)
 	tags.add_child(chip(order_type, TYPE_COLORS[kind], TYPE_BACKGROUNDS[kind]))
+	if order.get("returning", false):
+		tags.add_child(chip("老客户", GREEN, GREEN_SOFT))
 	tags.add_child(spacer())
 	tags.add_child(words("不收费" if trial else money(order.reward), 15, GREEN, true))
 	details.add_child(words(order.title, 17, INK, true))
@@ -321,6 +339,9 @@ func show_device(slot: int) -> void:
 
 
 func select_cabinet(rack: int) -> void:
+	if game.awaiting_next_chapter():
+		show_chapter_end()
+		return
 	if rack < game.racks.size() and game.racks[rack] >= 0:
 		show_device(game.racks[rack])
 	elif not game.finished:
@@ -451,13 +472,14 @@ func add_hardware_row(parent: VBoxContainer, slot: int) -> void:
 func show_ledger() -> void:
 	var content := open_dialog("账本", 490)
 	var bill := game.monthly_bill()
-	content.add_child(words("月末账单" if game.finished else "今日预估", 15, INK, true))
-	add_bill_rows(content, bill if game.finished else game.forecast())
-	if game.finished:
+	var closed := game.finished or game.month_closed
+	content.add_child(words("月末账单" if closed else "今日预估", 15, INK, true))
+	add_bill_rows(content, bill if closed else game.forecast())
+	if closed:
 		content.add_child(words("已统一结算" if game.month_closed else "经营提前结束 · 账单未结算", 12, MUTED))
 	else:
 		ledger_pair(content, "本月已累计净额", signed_money(bill.net), delta_color(bill.net), true)
-		content.add_child(words("第 %d 天结束后统一收付" % Business.MAX_DAY, 12, MUTED))
+		content.add_child(words("每月第 %d 天结束后统一收付" % Business.DAYS_PER_MONTH, 12, MUTED))
 	var history := action("账单记录", "default")
 	history.pressed.connect(show_history)
 	content.add_child(history)
@@ -471,7 +493,7 @@ func show_menu() -> void:
 		ledger_pair(content, "邻里好感", "%d / 100" % game.neighbors, INK)
 	else:
 		ledger_pair(content, "合同交付", str(game.delivered), INK)
-	if not game.finished:
+	if not game.finished and not game.awaiting_next_chapter():
 		if game.location == Business.Site.HOME:
 			var quiet := action("关闭静音" if game.quiet else "开启静音", "default")
 			quiet.tooltip_text = "降噪 8 dBA，吞吐和并发下降 25%。"
@@ -490,6 +512,9 @@ func show_menu() -> void:
 	var help := action("玩法说明", "default")
 	help.pressed.connect(show_help)
 	content.add_child(help)
+	var title := action("返回标题", "default")
+	title.pressed.connect(return_to_title)
+	content.add_child(title)
 	var reset := action("重新开始", "soft")
 	reset.pressed.connect(show_reset)
 	content.add_child(reset)
@@ -559,16 +584,22 @@ func cancel_order(slot: int) -> void:
 func update_status(issue: String, success: String) -> void:
 	message_is_error = not issue.is_empty()
 	message = issue if message_is_error else success
+	if issue.is_empty():
+		autosave()
 	render()
 
 
 func close_day() -> void:
 	var report := game.settle()
+	if report.is_empty():
+		return
 	selected = {}
 	message_is_error = int(report.net) < 0
-	message = "第 %d 天 · %d 单交付 · 已记账" % [report.day, report.completed]
+	var day_number := (int(report.day) - 1) % Business.DAYS_PER_MONTH + 1
+	message = "第 %d 天 · %d 单交付 · 已记账" % [day_number, report.completed]
 	if report.has("month_bill"):
 		message = "月末已结算 · %s" % signed_money(report.month_bill.net)
+		message_is_error = int(report.month_bill.net) < 0
 	if int(report.trials) > 0:
 		message += " · 试用完成"
 	if int(report.crew_orders) > 0:
@@ -576,9 +607,48 @@ func close_day() -> void:
 	if report.get("facility_opened", false):
 		message = "自建机房已投运。可签分区租约，也可保留全量自营吞吐。"
 		message_is_error = false
+	autosave()
 	render()
 	if game.finished:
 		show_results()
+	elif game.awaiting_next_chapter():
+		show_chapter_end()
+
+
+func show_chapter_end() -> void:
+	var content := open_dialog("第一章完成 · 月末结算", 540)
+	var bill := game.monthly_bill()
+	ledger_pair(content, "本月经营净额", signed_money(bill.net), delta_color(bill.net), true)
+	ledger_pair(content, "结算后现金", money(game.cash), INK, true)
+	ledger_pair(content, "累计交付 · 客户", "%d 单 · %d 位" % [game.delivered, game.customers.size()], INK)
+	content.add_child(paragraph("现金、贷款、设备和客户会带入第二章。搬迁时机柜和显卡一起搬走。"))
+	var stay := action("留在家里，开始第二章", "default")
+	stay.custom_minimum_size.y = 45
+	stay.pressed.connect(begin_second_chapter.bind(false))
+	content.add_child(stay)
+	var shared: Dictionary = Business.LOCATIONS[Business.Site.SHARED]
+	var moving := action("搬入托管机房，开始第二章", "primary")
+	moving.custom_minimum_size.y = 45
+	var issue := game.move_at_month_end_issue()
+	moving.disabled = not issue.is_empty()
+	moving.pressed.connect(begin_second_chapter.bind(true))
+	content.add_child(moving)
+	content.add_child(paragraph("签约费 %s · 场租 %s / 天 · 最多可放 %d 台机柜" % [
+		money(shared.signing_fee), money(shared.rent), Business.HARDWARE.size()
+	], 12))
+	if not issue.is_empty():
+		content.add_child(paragraph(issue, 12, ORANGE))
+	var ledger := action("查看本月账单", "plain")
+	ledger.pressed.connect(show_history)
+	content.add_child(ledger)
+
+
+func begin_second_chapter(move_to_shared: bool) -> void:
+	var issue := game.advance_chapter(move_to_shared)
+	close_dialog()
+	update_status(issue, "已搬入托管机房，第二章开始。" if move_to_shared else "继续在家经营，第二章开始。")
+	if not issue.is_empty():
+		show_chapter_end()
 
 
 func show_configuration(slot: int) -> void:
@@ -825,10 +895,10 @@ func show_locations() -> void:
 			label += " · 吞吐 135%"
 		var button := dialog_choice(content, label, current)
 		button.custom_minimum_size.y = 58
-		button.disabled = game.finished or index <= game.location or game.delivered < int(offer.deals)
-		if index == Business.Site.FULL and game.location < Business.Site.PARK:
-			button.disabled = true
-			button.tooltip_text = "请先入住园区，再签整机房租约。"
+		var issue := game.location_issue(index)
+		button.disabled = current or not issue.is_empty()
+		if not current:
+			button.tooltip_text = issue
 		button.pressed.connect(apply_location.bind(index))
 	if game.location == 0:
 		content.add_child(paragraph("邻里好感 %d / 100。降到 %d 或更低时，你会被要求搬离，经营结束。" % [
@@ -961,8 +1031,8 @@ func dialog_choice(parent: VBoxContainer, label: String, chosen: bool) -> Button
 
 func show_help() -> void:
 	var content := open_dialog("玩法说明", 505)
-	content.add_child(paragraph("开局现金 20 万。第 %d 天月末结算后现金大于 ¥0 即可过关，每天有 %s 固定运营费。" % [
-		Business.MAX_DAY, money(Business.OPERATING_COST)
+	content.add_child(paragraph("开局现金 20 万。每月 %d 天，每天固定运营费 %s。月底结算后现金大于 ¥0 才能继续。第一章结算后可以留在家里或搬入托管机房。" % [
+		Business.DAYS_PER_MONTH, money(Business.OPERATING_COST)
 	]))
 	help_step(content, "1", "让客户找到你", "付费投放和降价能增加知名度。交付免费试用也会积累口碑，过度投放和买水军会伤害公众好感。")
 	help_step(content, "2", "控制居家噪音", "家中最多放两台机柜。购买机柜即时付款，经营收支在月末统一结算。静音可降低噪音，邻里好感降到 20 就会被要求搬离。")
@@ -985,12 +1055,69 @@ func help_step(parent: VBoxContainer, number: String, title: String, explanation
 	detail.add_child(paragraph(explanation, 12))
 
 
-func show_reset() -> void:
-	var content := open_dialog("重新开始", 407)
-	content.add_child(paragraph("开启新一轮 %d 天经营，当前进度会清空。" % Business.MAX_DAY))
+func autosave() -> void:
+	save_failed = not SaveStore.write_game(game)
+
+
+func return_to_title() -> void:
+	autosave()
+	if save_failed:
+		close_dialog()
+		render()
+		return
+	show_title()
+
+
+func show_title() -> void:
+	var saved := SaveStore.read_game()
+	var content := open_dialog("算力工场", 468, false)
+	content.add_child(words("两个月的算力生意", 17, INK, true))
+	var saved_game: Business = saved.get("game")
+	if saved_game != null:
+		var resume := action("继续游戏  →  第 %d 章 · 第 %d 天" % [saved_game.chapter(), saved_game.day_of_month()], "primary")
+		resume.custom_minimum_size.y = 50
+		resume.pressed.connect(continue_game.bind(saved_game))
+		content.add_child(resume)
+		resume.grab_focus()
+	elif saved.get("error", false):
+		content.add_child(paragraph("自动存档无法读取。开启新游戏会写入新的存档。", 12, ORANGE))
+	var start := action("新游戏", "primary" if saved.is_empty() else "default")
+	start.custom_minimum_size.y = 45
+	if saved.is_empty():
+		start.pressed.connect(start_again)
+	else:
+		start.pressed.connect(show_reset.bind(true))
+	content.add_child(start)
+	if saved_game == null:
+		start.grab_focus()
+
+
+func continue_game(saved_game: Business) -> void:
+	close_dialog()
+	game = saved_game
+	selected = {}
+	focused_slot = 0
+	message = "已读取自动存档。"
+	message_is_error = false
+	save_failed = false
+	render()
+	if game.awaiting_next_chapter():
+		show_chapter_end()
+	elif game.finished:
+		show_results()
+
+
+func show_reset(from_title := false) -> void:
+	var content := open_dialog("重新开始", 407, not from_title)
+	content.add_child(paragraph("开启新一局会覆盖当前自动存档。"))
 	var confirm := action("开始新一局", "primary")
 	confirm.pressed.connect(start_again)
 	content.add_child(confirm)
+	if from_title:
+		var back := action("返回标题", "default")
+		back.pressed.connect(show_title)
+		content.add_child(back)
+		back.grab_focus()
 
 
 func start_again() -> void:
@@ -1000,32 +1127,46 @@ func start_again() -> void:
 	selected = {}
 	message = ""
 	message_is_error = false
+	autosave()
 	render()
 
 
-func show_history() -> void:
+func show_history(month := 0) -> void:
+	if month == 0:
+		month = game.chapter()
 	var content := open_dialog("月末账单", 469)
-	content.add_child(paragraph("经营收支已结算。" if game.month_closed else "以下是已累计的经营收支，第 %d 天结束后统一结算。" % Business.MAX_DAY))
-	add_bill_rows(content, game.monthly_bill())
-	if game.history.is_empty():
+	var tabs := row(6)
+	content.add_child(tabs)
+	for index in range(1, game.chapter() + 1):
+		var tab := action("第 %d 个月" % index, "soft" if index == month else "default")
+		tab.disabled = index == month
+		tab.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		tab.pressed.connect(show_history.bind(index))
+		tabs.add_child(tab)
+	var closed := month < game.chapter() or game.month_closed
+	content.add_child(paragraph("经营收支已结算。" if closed else "以下是已累计的经营收支，月末统一结算。"))
+	add_bill_rows(content, game.monthly_bill(month))
+	var first_day := (month - 1) * Business.DAYS_PER_MONTH + 1
+	var last_day := mini(game.history.size(), month * Business.DAYS_PER_MONTH)
+	if last_day < first_day:
 		return
 	content.add_child(words("每日记录", 13, INK, true))
 	var journal := ScrollContainer.new()
-	journal.custom_minimum_size.y = mini(340, game.history.size() * 32)
+	journal.custom_minimum_size.y = mini(318, (last_day - first_day + 1) * 32)
 	journal.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	content.add_child(journal)
 	var entries := column(8)
 	entries.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	journal.add_child(entries)
-	for index in range(game.history.size() - 1, -1, -1):
+	for index in range(last_day - 1, first_day - 2, -1):
 		var report := game.history[index]
-		var hint := "第 %d 天  ·  %d 单交付  ·  支出 %s" % [report.day, report.completed, money(report.costs)]
+		var hint := "第 %d 天  ·  %d 单交付  ·  支出 %s" % [index - first_day + 2, report.completed, money(report.costs)]
 		ledger_pair(entries, hint, signed_money(report.net), delta_color(report.net), true)
 
 
 func show_results() -> void:
 	var won := game.won()
-	var title := "撑过了 %d 天" % Business.MAX_DAY if won else "本轮经营结束"
+	var title := "前两章完成" if won else "本轮经营结束"
 	if game.end_reason == "evicted":
 		title = "你被要求搬离"
 	elif game.end_reason == "insolvent":
@@ -1043,17 +1184,19 @@ func show_results() -> void:
 	if game.end_reason == "evicted":
 		content.add_child(paragraph("邻里好感降到 %d。下轮可以开静音、少租设备或提前搬进机房。" % game.neighbors))
 	elif not won:
-		content.add_child(paragraph("第 %d 天月末结算后现金不足。结算后现金大于 ¥0 才能过关。" % [game.day]))
+		content.add_child(paragraph("第 %d 个月结算后现金不足。结算后现金大于 ¥0 才能继续。" % game.chapter()))
 	var again := action("再玩一局", "primary")
-	again.pressed.connect(start_again)
+	again.pressed.connect(show_reset)
 	content.add_child(again)
 	var ledger := action("查看账单", "default")
 	ledger.pressed.connect(show_history)
 	content.add_child(ledger)
 
 
-func open_dialog(title: String, width: int) -> VBoxContainer:
+func open_dialog(title: String, width: int, dismissible := true) -> VBoxContainer:
 	close_dialog()
+	dialog_dismissible = dismissible
+	screen.process_mode = Node.PROCESS_MODE_DISABLED
 	modal = ColorRect.new()
 	modal.color = Color(0.11, 0.12, 0.11, 0.57)
 	add_child(modal)
@@ -1072,10 +1215,11 @@ func open_dialog(title: String, width: int) -> VBoxContainer:
 	content.add_child(heading)
 	heading.add_child(words(title, 22, INK, true))
 	heading.add_child(spacer())
-	var close_button := action("关闭", "plain")
-	close_button.pressed.connect(close_dialog)
-	heading.add_child(close_button)
-	close_button.grab_focus()
+	if dismissible:
+		var close_button := action("关闭", "plain")
+		close_button.pressed.connect(close_dialog)
+		heading.add_child(close_button)
+		close_button.grab_focus()
 	content.add_child(horizontal_rule())
 	return content
 
@@ -1085,10 +1229,12 @@ func close_dialog() -> void:
 		remove_child(modal)
 		modal.queue_free()
 		modal = null
+	if is_instance_valid(screen):
+		screen.process_mode = Node.PROCESS_MODE_INHERIT
 
 
 func _unhandled_key_input(event: InputEvent) -> void:
-	if event.is_action_pressed("ui_cancel"):
+	if dialog_dismissible and event.is_action_pressed("ui_cancel"):
 		close_dialog()
 
 
