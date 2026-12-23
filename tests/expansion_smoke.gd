@@ -2,6 +2,7 @@ extends SceneTree
 
 const Business = preload("res://scripts/business.gd")
 const ModelMarket = preload("res://scripts/model_market.gd")
+const HardwareMarket = preload("res://scripts/hardware_market.gd")
 const Store = preload("res://scripts/save_store.gd")
 var failures := 0
 
@@ -87,6 +88,7 @@ func _initialize() -> void:
 	verify_staff_and_portfolio()
 	verify_historical_releases()
 	verify_quarterly_deployment()
+	verify_quarterly_hardware_market()
 	verify_historical_contract()
 	verify_historical_campaign()
 	if failures == 0:
@@ -266,7 +268,7 @@ func verify_campaign() -> void:
 	unfunded.cash = signing_fee - 1
 	expect(not unfunded.advance_month(true).is_empty() and unfunded.awaiting_next_month() and unfunded.cash == signing_fee - 1, "A failed move leaves cash and the chapter unchanged")
 	expect(staying.advance_month(false).is_empty() and staying.location == Business.Site.HOME and staying.rack_limit() == 2 and staying.quiet, "Staying keeps the household capacity and quiet mode")
-	expect(moving.advance_month(true).is_empty() and moving.location == Business.Site.SHARED and moving.rack_limit() == Business.HARDWARE.size(), "Moving opens the hosted capacity")
+	expect(moving.advance_month(true).is_empty() and moving.location == Business.Site.SHARED and moving.rack_limit() == Business.HOSTED_RACK_LIMIT, "Moving opens the hosted capacity")
 	expect(staying.cash == game.cash and moving.cash == game.cash - signing_fee, "Only moving pays a signing fee")
 	for route in [staying, moving]:
 		expect(route.chapter() == 2 and route.day_of_month() == 1 and route.monthly_bill().costs == 0 and route.monthly_bill(1) == closing.month_bill, "Chapter two opens a fresh ledger and keeps the first month's bill")
@@ -511,6 +513,70 @@ func verify_quarterly_deployment() -> void:
 			expect(int(model.weights.day) <= game.day, "Quarterly deployments never precede their real weights release")
 			tiers[model.quality] = true
 		expect(tiers.size() == 3, "Every quarter keeps light, medium and high quality choices")
+
+
+func verify_quarterly_hardware_market() -> void:
+	var game := Business.new()
+	var a100 := hardware_slot("a100")
+	var h100 := hardware_slot("h100")
+	var rtx5090 := hardware_slot("rtx5090")
+	var b300 := hardware_slot("b300")
+	var mi350p := hardware_slot("mi350p")
+	expect(game.stock_available(a100) and game.stock_available(h100) and game.used_available(h100), "The January catalogue includes established cards and a used channel")
+	expect(not game.stock_available(rtx5090) and not game.used_available(rtx5090) and not game.stock_available(b300), "Future cards are unavailable at the start")
+	expect(game.purchase_rack().is_empty(), "A GPU purchase needs a physical cabinet")
+	var new_price := game.purchase_price(a100)
+	var start_cash := game.cash
+	expect(game.purchase(a100).is_empty() and game.cash == start_cash - new_price and game.owned[a100], "A January new-stock purchase uses its displayed price and occupies the cabinet")
+	var old_snapshot := game.snapshot()
+	for field in ["leased", "owned", "bought_on", "installed", "jobs"]:
+		old_snapshot[field].resize(Business.CLASSIC_CARD_COUNT)
+	var restored := Business.new()
+	expect(restored.restore_snapshot(old_snapshot) and restored.owned[a100] and restored.owned.size() == Business.HARDWARE.size(), "Old six-SKU saves retain equipment and gain the larger catalogue")
+	var march31 := ModelMarket.day_from_date("2025-03-31")
+	var april1 := march31 + 1
+	game.day = march31
+	var march_a100 := game.purchase_price(a100, true)
+	var march_h100 := game.purchase_price(h100, true)
+	var march_resale := game.resale_value(a100)
+	expect(not game.stock_available(rtx5090) and game.stock_available(h100), "A first-quarter inventory is stable through March 31")
+	game.day = april1
+	expect(game.stock_available(rtx5090) and not game.stock_available(h100) and game.used_available(h100), "On April 1 new stock rotates while the retired H100 can still be purchased used")
+	expect(game.owned[a100] and game.device_active(a100) and game.racks.has(a100), "Stock rotation does not remove or move previously installed hardware")
+	expect(game.purchase_price(a100, true) < march_a100 and game.purchase_price(h100, true) > march_h100, "Substitute supply lowers the A100 price and scarce H100 stock raises its used quote")
+	expect(game.resale_value(a100) < march_resale, "The same market adjustment is reflected in the owned card's resale value")
+	start_cash = game.cash
+	var used_price := game.purchase_price(a100, true)
+	var proceeds := game.resale_value(a100)
+	expect(game.sell(a100).is_empty() and game.cash == start_cash + proceeds and game.racks.has(-1), "Selling pays the current resale value and frees the cabinet")
+	expect(game.purchase(a100, true).is_empty() and game.cash == start_cash + proceeds - used_price, "Used re-purchase charges the current ask")
+	expect(game.resale_value(a100) < used_price, "The spread prevents a same-day resale profit")
+	expect(not game.purchase_issue(h100).is_empty(), "A withdrawn SKU cannot be bought through the new-stock path")
+	game.location = Business.Site.SHARED
+	expect(game.rack_limit() == Business.HOSTED_RACK_LIMIT, "Adding new SKUs does not change six-cabinet site capacity")
+	expect(game.purchase_rack().is_empty(), "Add a second cabinet for used hardware")
+	game.cash = 300_000
+	expect(game.purchase(h100, true).is_empty() and game.owned[h100], "The H100 can be bought used at the appropriate facility")
+	expect(not game.used_available(rtx5090), "A newly introduced SKU does not immediately enter the used channel")
+	game.day = ModelMarket.day_from_date("2025-07-01")
+	expect(game.used_available(rtx5090), "A previously stocked card enters the used channel next quarter")
+	game.day = ModelMarket.day_from_date("2025-10-01")
+	expect(game.stock_available(b300) and not game.stock_available(mi350p), "Only sourced contemporary high-end stock enters the autumn catalogue")
+	game.day = ModelMarket.day_from_date("2026-10-01")
+	expect(game.stock_available(mi350p), "MI350P enters after its documented commercial configuration")
+	for month in range(1, 34, 3):
+		var start := game.first_day_of_month(month)
+		var current := HardwareMarket.stock_on(start)
+		expect(not current.is_empty() and current == HardwareMarket.stock_on(game.first_day_of_month(month + 3) - 1), "The same stock is offered for the entire quarter")
+		if month > 1:
+			expect(current != HardwareMarket.stock_on(start - 1), "The stock list changes at every boundary, including extended campaigns")
+
+
+func hardware_slot(key: String) -> int:
+	for slot in range(Business.HARDWARE.size()):
+		if Business.HARDWARE[slot].key == key:
+			return slot
+	return -1
 
 
 func verify_historical_contract() -> void:

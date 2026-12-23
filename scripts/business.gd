@@ -1,6 +1,7 @@
 extends RefCounted
 
 const ModelMarket = preload("res://scripts/model_market.gd")
+const HardwareMarket = preload("res://scripts/hardware_market.gd")
 const STARTING_CASH := 200_000
 const DAYS_PER_MONTH := 30
 const CHAPTER_COUNT := 6
@@ -22,6 +23,8 @@ const LONG_CONTRACT_CLIENT := "青禾制作联盟"
 const DAILY_API_LIMIT := 2
 const OPERATING_COST := 7_000
 const HOME_RACK_LIMIT := 2
+const HOSTED_RACK_LIMIT := 6
+const CLASSIC_CARD_COUNT := 6
 const RACK_PRICE := 8_000
 const BOOST_COST := 4_500
 const BOOST_TRAFFIC := 3
@@ -63,6 +66,17 @@ const HARDWARE := [
 	{"key": "h800", "name": "H800", "vram": 80, "speed": 32, "parallel": 21, "rent": 0, "price": 108_000, "maintenance": 800, "sale_site": Site.SHARED, "idle_kw": 0.24, "load_kw": 0.60, "idle_db": 43, "load_db": 53},
 	{"key": "b200", "name": "B200", "vram": 192, "speed": 55, "parallel": 53, "rent": 0, "price": 248_000, "maintenance": 1_700, "sale_site": Site.PARK, "idle_kw": 0.39, "load_kw": 1.08, "idle_db": 51, "load_db": 63},
 	{"key": "b300", "name": "B300", "vram": 288, "speed": 68, "parallel": 69, "rent": 0, "price": 365_000, "maintenance": 2_400, "sale_site": Site.FULL, "idle_kw": 0.48, "load_kw": 1.38, "idle_db": 53, "load_db": 65},
+	{"key": "rtx5090", "name": "RTX 5090", "vram": 32, "speed": 34, "parallel": 20, "rent": 0, "price": 49_000, "maintenance": 720, "sale_site": Site.HOME, "idle_kw": 0.18, "load_kw": 0.58, "idle_db": 41, "load_db": 56},
+	{"key": "rx9070xt", "name": "RX 9070 XT", "vram": 16, "speed": 22, "parallel": 13, "rent": 0, "price": 26_000, "maintenance": 410, "sale_site": Site.HOME, "idle_kw": 0.14, "load_kw": 0.32, "idle_db": 37, "load_db": 50},
+	{"key": "rtx5060ti", "name": "RTX 5060 Ti 16GB", "vram": 16, "speed": 18, "parallel": 11, "rent": 0, "price": 18_000, "maintenance": 320, "sale_site": Site.HOME, "idle_kw": 0.11, "load_kw": 0.20, "idle_db": 36, "load_db": 46},
+	{"key": "r9700", "name": "Radeon AI PRO R9700", "vram": 32, "speed": 28, "parallel": 22, "rent": 0, "price": 42_000, "maintenance": 590, "sale_site": Site.HOME, "idle_kw": 0.16, "load_kw": 0.33, "idle_db": 38, "load_db": 50},
+	{"key": "rtxpro6000", "name": "RTX PRO 6000 Blackwell", "vram": 96, "speed": 41, "parallel": 35, "rent": 0, "price": 134_000, "maintenance": 1_070, "sale_site": Site.SHARED, "idle_kw": 0.22, "load_kw": 0.62, "idle_db": 42, "load_db": 56},
+	{"key": "mi350x", "name": "Instinct MI350X", "vram": 288, "speed": 62, "parallel": 59, "rent": 0, "price": 286_000, "maintenance": 1_950, "sale_site": Site.PARK, "idle_kw": 0.43, "load_kw": 1.00, "idle_db": 51, "load_db": 63},
+	{"key": "mi355x", "name": "Instinct MI355X", "vram": 288, "speed": 73, "parallel": 74, "rent": 0, "price": 392_000, "maintenance": 2_650, "sale_site": Site.FULL, "idle_kw": 0.49, "load_kw": 1.40, "idle_db": 54, "load_db": 65},
+	{"key": "rtxpro5000", "name": "RTX PRO 5000 72GB", "vram": 72, "speed": 36, "parallel": 31, "rent": 0, "price": 94_000, "maintenance": 880, "sale_site": Site.SHARED, "idle_kw": 0.18, "load_kw": 0.33, "idle_db": 39, "load_db": 51},
+	{"key": "rtxpro6000server", "name": "RTX PRO 6000 Server", "vram": 96, "speed": 45, "parallel": 42, "rent": 0, "price": 164_000, "maintenance": 1_230, "sale_site": Site.SHARED, "idle_kw": 0.24, "load_kw": 0.64, "idle_db": 45, "load_db": 59},
+	{"key": "arcb70", "name": "Arc Pro B70", "vram": 32, "speed": 27, "parallel": 21, "rent": 0, "price": 35_000, "maintenance": 480, "sale_site": Site.HOME, "idle_kw": 0.14, "load_kw": 0.31, "idle_db": 37, "load_db": 49},
+	{"key": "mi350p", "name": "Instinct MI350P", "vram": 144, "speed": 49, "parallel": 46, "rent": 0, "price": 226_000, "maintenance": 1_480, "sale_site": Site.PARK, "idle_kw": 0.27, "load_kw": 0.68, "idle_db": 46, "load_db": 57},
 ]
 
 const CREWS := [
@@ -190,7 +204,11 @@ var deployment_models: Array[int] = []
 
 func _init(use_historical_calendar := true) -> void:
 	historical_calendar = use_historical_calendar
-	for slot in range(HARDWARE.size()):
+	extend_fleet()
+
+
+func extend_fleet() -> void:
+	while leased.size() < HARDWARE.size():
 		leased.append(false)
 		owned.append(false)
 		bought_on.append(0)
@@ -245,6 +263,11 @@ func restore_snapshot(state: Dictionary) -> bool:
 	if before_listing and day == previous_final_day and month_closed and cash > 0 and finished and end_reason == "complete":
 		finished = false
 		end_reason = ""
+	if leased.size() == CLASSIC_CARD_COUNT:
+		for entries in [owned, bought_on, installed, jobs]:
+			if entries.size() != CLASSIC_CARD_COUNT:
+				return false
+		extend_fleet()
 	return valid_snapshot()
 
 
@@ -323,6 +346,8 @@ func valid_equipment() -> bool:
 			return false
 	for slot in range(HARDWARE.size()):
 		if racks.count(slot) != (1 if device_active(slot) else 0) or (leased[slot] and owned[slot]):
+			return false
+		if not historical_calendar and slot >= CLASSIC_CARD_COUNT and device_active(slot):
 			return false
 		if installed[slot] != -1 and not weights_released(installed[slot]):
 			return false
@@ -936,7 +961,7 @@ func valid_api_orders() -> bool:
 
 
 func rack_limit() -> int:
-	return HOME_RACK_LIMIT if location == Site.HOME else HARDWARE.size()
+	return HOME_RACK_LIMIT if location == Site.HOME else HOSTED_RACK_LIMIT
 
 
 func rack_purchase_issue() -> String:
@@ -1004,26 +1029,57 @@ func release(slot: int) -> String:
 	return ""
 
 
-func purchase_issue(slot: int) -> String:
+func stock_available(slot: int) -> bool:
+	return HardwareMarket.stock_on(day).has(HARDWARE[slot].key) if historical_calendar else slot < CLASSIC_CARD_COUNT
+
+
+func used_available(slot: int) -> bool:
+	return historical_calendar and HardwareMarket.used_available(HARDWARE[slot].key, day)
+
+
+func used_quote_change(slot: int) -> int:
+	var before := ModelMarket.quarter_start(day) - 1
 	var card: Dictionary = HARDWARE[slot]
-	if finished or owned[slot]:
+	if not historical_calendar or before < 1 or not HardwareMarket.used_available(card.key, before):
+		return 0
+	return purchase_price(slot, true) - HardwareMarket.used_price(card.key, card.price, before)
+
+
+func purchase_price(slot: int, used := false) -> int:
+	var card: Dictionary = HARDWARE[slot]
+	return HardwareMarket.used_price(card.key, card.price, day) if used and historical_calendar else int(card.price)
+
+
+func purchase_site(slot: int) -> int:
+	if historical_calendar and HARDWARE[slot].key == "a100":
+		return Site.HOME
+	return int(HARDWARE[slot].sale_site)
+
+
+func purchase_issue(slot: int, used := false) -> String:
+	if slot < 0 or slot >= HARDWARE.size() or finished or month_closed or owned[slot]:
 		return "这台设备当前无法买入。"
 	if reserved_for_long_contract(slot):
 		return "长约履行期间无法买断这台设备。"
-	if location < int(card.sale_site):
-		return "迁入%s后可以采购。" % LOCATIONS[card.sale_site].name
+	if used and not used_available(slot):
+		return "二手市场当前没有这款卡。"
+	if not used and not stock_available(slot):
+		return "这款卡不在本季现货目录。"
+	var site := purchase_site(slot)
+	if location < site:
+		return "迁入%s后可以采购。" % LOCATIONS[site].name
 	if not jobs[slot].is_empty():
 		return "设备有已派发的任务，空闲时可以买断。"
-	if cash < int(card.price):
+	if cash < purchase_price(slot, used):
 		return "现金不足以购买设备。"
 	return "" if leased[slot] else device_rack_issue()
 
 
-func purchase(slot: int) -> String:
-	var issue := purchase_issue(slot)
+func purchase(slot: int, used := false) -> String:
+	var issue := purchase_issue(slot, used)
 	if not issue.is_empty():
 		return issue
-	cash -= int(HARDWARE[slot].price)
+	cash -= purchase_price(slot, used)
 	if not leased[slot]:
 		racks[racks.find(-1)] = slot
 	leased[slot] = false
@@ -1035,6 +1091,9 @@ func purchase(slot: int) -> String:
 func resale_value(slot: int) -> int:
 	if not owned[slot]:
 		return 0
+	if historical_calendar:
+		var condition := maxf(54.0, 88.0 - maxi(0, day - bought_on[slot]) / 3.0)
+		return floori(purchase_price(slot, true) * condition / 100.0)
 	return floori(int(HARDWARE[slot].price) * maxi(45, 76 - (day - bought_on[slot])) / 100.0)
 
 
@@ -1046,7 +1105,7 @@ func equipment_value() -> int:
 
 
 func sell(slot: int) -> String:
-	if finished or not owned[slot]:
+	if slot < 0 or slot >= HARDWARE.size() or finished or month_closed or not owned[slot]:
 		return "只能出售自有设备。"
 	if reserved_for_long_contract(slot):
 		return "长约履行期间无法出售这台设备。"
@@ -1054,6 +1113,7 @@ func sell(slot: int) -> String:
 		return "请在任务交付后再卖出这台设备。"
 	cash += resale_value(slot)
 	owned[slot] = false
+	bought_on[slot] = 0
 	installed[slot] = -1
 	racks[racks.find(slot)] = -1
 	return ""
