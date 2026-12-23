@@ -7,6 +7,8 @@ const SAVE_PATH := "user://compute-yard-autosave.dat"
 const WEB_KEY := "compute-yard.autosave"
 const SLOT_COUNT := 3
 const MAX_SAVE_BYTES := 512 * 1024
+const MAX_RAW_BYTES := 16 * 1024 * 1024
+const PACKED_MAGIC := 0x43595244
 
 
 static func read_game(slot := 0) -> Dictionary:
@@ -30,7 +32,7 @@ static func read_game(slot := 0) -> Dictionary:
 		bytes = file.get_buffer(file.get_length())
 	if bytes.size() < 4 or bytes.size() > MAX_SAVE_BYTES:
 		return {"error": true}
-	var saved: Variant = bytes_to_var(bytes)
+	var saved: Variant = unpack(bytes)
 	if not saved is Dictionary or saved.get("version") != VERSION or not saved.get("game") is Dictionary:
 		return {"error": true}
 	var game := Business.new()
@@ -43,8 +45,8 @@ static func read_game(slot := 0) -> Dictionary:
 static func write_game(game: Business, slot := 0, ui := {}) -> bool:
 	if slot < 0 or slot > SLOT_COUNT:
 		return false
-	var bytes := var_to_bytes({"version": VERSION, "game": game.snapshot(), "ui": ui})
-	if bytes.size() > MAX_SAVE_BYTES:
+	var bytes := pack({"version": VERSION, "game": game.snapshot(), "ui": ui})
+	if bytes.is_empty() or bytes.size() > MAX_SAVE_BYTES:
 		return false
 	if OS.has_feature("web"):
 		var arguments := "%s, %s" % [JSON.stringify(web_key(slot)), JSON.stringify(Marshalls.raw_to_base64(bytes))]
@@ -62,6 +64,35 @@ static func write_game(game: Business, slot := 0, ui := {}) -> bool:
 	var written := file.get_error() == OK
 	file.close()
 	return written and DirAccess.rename_absolute(temporary, path) == OK
+
+
+static func pack(saved: Dictionary) -> PackedByteArray:
+	var raw := var_to_bytes(saved)
+	if raw.size() > MAX_RAW_BYTES:
+		return PackedByteArray()
+	var compressed := raw.compress(FileAccess.COMPRESSION_DEFLATE)
+	if compressed.is_empty():
+		return PackedByteArray()
+	var bytes := PackedByteArray()
+	bytes.resize(8)
+	bytes.encode_u32(0, PACKED_MAGIC)
+	bytes.encode_u32(4, raw.size())
+	bytes.append_array(compressed)
+	return bytes
+
+
+static func unpack(bytes: PackedByteArray) -> Variant:
+	if bytes.size() < 4 or bytes.size() > MAX_SAVE_BYTES:
+		return null
+	if bytes.decode_u32(0) != PACKED_MAGIC:
+		return bytes_to_var(bytes)
+	if bytes.size() <= 8:
+		return null
+	var size := bytes.decode_u32(4)
+	if size < 4 or size > MAX_RAW_BYTES:
+		return null
+	var raw := bytes.slice(8).decompress(size, FileAccess.COMPRESSION_DEFLATE)
+	return bytes_to_var(raw) if raw.size() == size else null
 
 
 static func save_path(slot: int) -> String:

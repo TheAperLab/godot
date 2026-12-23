@@ -1,8 +1,11 @@
 extends RefCounted
 
+const ModelMarket = preload("res://scripts/model_market.gd")
 const STARTING_CASH := 200_000
 const DAYS_PER_MONTH := 30
 const CHAPTER_COUNT := 6
+const HISTORICAL_CHAPTER_STARTS := [1, 2, 3, 4, 13, 19]
+const HISTORICAL_LISTING_MONTH := 24
 const REVIEW_CHAPTER := 5
 const REVIEW_DAYS := 3
 const REVIEW_FEE := 25_000
@@ -14,7 +17,9 @@ const LONG_CONTRACT_DAYS := 20
 const LONG_CONTRACT_LAST_SIGN_DAY := LONG_CONTRACT_FIRST_DAY + DAYS_PER_MONTH - LONG_CONTRACT_DAYS
 const LONG_CONTRACT_RATE := 20_000
 const LONG_CONTRACT_WORK := 75
+const LONG_CONTRACT_PENALTY := 12_000
 const LONG_CONTRACT_CLIENT := "青禾制作联盟"
+const DAILY_API_LIMIT := 2
 const OPERATING_COST := 7_000
 const HOME_RACK_LIMIT := 2
 const RACK_PRICE := 8_000
@@ -32,15 +37,16 @@ const EVICTION_THRESHOLD := 20
 const CREDIT_LIMIT := 300_000
 const INTEREST_RATE := 0.006
 const CURRENT_MODEL := -2
-const BILL_FIELDS := ["revenue", "facility_income", "long_contract_income", "review_fee", "costs", "net", "hardware", "energy", "site", "ads", "interest", "boost", "overhead", "maintenance", "wages", "kwh"]
+const BILL_FIELDS := ["revenue", "facility_income", "long_contract_income", "review_fee", "costs", "net", "hardware", "energy", "site", "ads", "interest", "boost", "overhead", "maintenance", "wages", "kwh", "api_cost", "contract_penalty"]
 const SAVED_FIELDS := [
 	"day", "cash", "debt", "delivered", "trained", "location", "grid_reserved", "construction_days",
 	"tenant_index", "tenant_days", "tenant_total", "campaign", "price", "awareness", "public_favor",
 	"ad_pressure", "boosting", "trial_offered", "neighbors", "quiet", "finished", "end_reason",
 	"leased", "owned", "bought_on", "installed", "jobs", "racks", "history", "customers",
 	"month_closed", "crew", "crew_wages", "crew_dispatched", "auto_dispatch", "long_contract_slot", "long_contract_signed_day",
-	"review_started_on", "listing_offer",
+	"review_started_on", "listing_offer", "historical_calendar", "api_orders", "contract_backup",
 ]
+const HISTORICAL_SAVE_FIELDS := ["historical_calendar", "api_orders", "contract_backup"]
 
 enum Service { SINGLE, MULTI, TRAINING, RENTAL }
 enum Site { HOME, SHARED, PARK, FULL, OWNED }
@@ -173,9 +179,15 @@ var long_contract_slot := -1
 var long_contract_signed_day := 0
 var review_started_on := 0
 var listing_offer := -1
+var historical_calendar := true
+var api_orders: Array[Dictionary] = []
+var contract_backup := -1
+var market_day := 0
+var current_market := {"api": 0, "weights": 0}
 
 
-func _init() -> void:
+func _init(use_historical_calendar := true) -> void:
+	historical_calendar = use_historical_calendar
 	for slot in range(HARDWARE.size()):
 		leased.append(false)
 		owned.append(false)
@@ -194,6 +206,12 @@ func snapshot() -> Dictionary:
 func restore_snapshot(state: Dictionary) -> bool:
 	var before_contract := not state.has("long_contract_slot") and not state.has("long_contract_signed_day")
 	var before_listing := not state.has("review_started_on") and not state.has("listing_offer")
+	var before_calendar := not state.has("historical_calendar")
+	if before_calendar:
+		historical_calendar = false
+		api_orders.clear()
+		contract_backup = -1
+	market_day = 0
 	if before_contract:
 		long_contract_slot = -1
 		long_contract_signed_day = 0
@@ -206,6 +224,8 @@ func restore_snapshot(state: Dictionary) -> bool:
 		if before_contract and field in ["long_contract_slot", "long_contract_signed_day"]:
 			continue
 		if before_listing and field in ["review_started_on", "listing_offer"]:
+			continue
+		if before_calendar and field in HISTORICAL_SAVE_FIELDS:
 			continue
 		if typeof(value) != typeof(original):
 			return false
@@ -234,28 +254,30 @@ func valid_snapshot() -> bool:
 		return false
 	if not end_reason in ["", "insolvent", "evicted", "listed"] or finished != (not end_reason.is_empty()):
 		return false
-	if review_started_on != 0 and (review_started_on <= DAYS_PER_MONTH * (REVIEW_CHAPTER - 1) or review_started_on > day):
+	if review_started_on != 0 and (review_started_on < first_day_of_month(first_month_of_chapter(REVIEW_CHAPTER)) or review_started_on > day):
 		return false
-	if won() and (listing_offer < 0 or listing_offer >= LISTING_OFFERS.size() or chapter() != CHAPTER_COUNT or not month_closed or not review_ready() or cash <= 0):
+	if won() and (listing_offer < 0 or listing_offer >= LISTING_OFFERS.size() or month() < listing_month() or not month_closed or not review_ready() or cash <= 0):
 		return false
 	if not won() and listing_offer != -1:
 		return false
 	if history.size() != (day if finished or month_closed else day - 1):
 		return false
-	if month_closed != (day_of_month() == DAYS_PER_MONTH and history.size() == day):
+	if month_closed != (last_of_month() and history.size() == day):
 		return false
 	for index in range(history.size()):
 		var report := history[index]
 		if report.get("day") != index + 1 or not report.get("completed") is int:
 			return false
 		for field in BILL_FIELDS:
-			if field == "long_contract_income" and index + 1 < LONG_CONTRACT_FIRST_DAY and not report.has(field):
+			if field == "long_contract_income" and index + 1 < first_day_of_month(LONG_CONTRACT_MONTH) and not report.has(field):
 				continue
-			if field == "review_fee" and index < DAYS_PER_MONTH * LONG_CONTRACT_MONTH and not report.has(field):
+			if field == "review_fee" and index + 1 < first_day_of_month(LONG_CONTRACT_MONTH + 1) and not report.has(field):
+				continue
+			if not historical_calendar and field in ["api_cost", "contract_penalty"] and not report.has(field):
 				continue
 			if not report.get(field) is int:
 				return false
-		if index >= DAYS_PER_MONTH * LONG_CONTRACT_MONTH:
+		if index + 1 >= first_day_of_month(LONG_CONTRACT_MONTH + 1):
 			if not report.get("client_revenue") is Dictionary:
 				return false
 			for name in report.client_revenue:
@@ -267,10 +289,15 @@ func valid_snapshot() -> bool:
 		if long_contract_slot != -1:
 			return false
 	else:
-		if long_contract_slot < 0 or long_contract_slot >= HARDWARE.size() or long_contract_signed_day < LONG_CONTRACT_FIRST_DAY or long_contract_signed_day > mini(day, LONG_CONTRACT_LAST_SIGN_DAY):
+		var signed_month := month_of_day(long_contract_signed_day)
+		if long_contract_slot < 0 or long_contract_slot >= HARDWARE.size() or not contract_offered_in(signed_month) or long_contract_signed_day > mini(day, contract_last_sign_day(signed_month)):
 			return false
 		if long_contract_active() and (not device_active(long_contract_slot) or not jobs[long_contract_slot].is_empty()):
 			return false
+	if not valid_api_orders():
+		return false
+	if contract_backup != -1 and (not historical_calendar or long_contract_signed_day <= 0 or not ModelMarket.available(contract_backup, "api", day)):
+		return false
 	for customer in customers:
 		if not customer is String or not customers[customer] is int or customers[customer] < 1:
 			return false
@@ -294,7 +321,7 @@ func valid_equipment() -> bool:
 	for slot in range(HARDWARE.size()):
 		if racks.count(slot) != (1 if device_active(slot) else 0) or (leased[slot] and owned[slot]):
 			return false
-		if installed[slot] < -1 or installed[slot] >= MODELS.size():
+		if installed[slot] != -1 and not can_install_model(installed[slot]):
 			return false
 		var job := jobs[slot]
 		if job.is_empty():
@@ -326,15 +353,51 @@ func won() -> bool:
 
 
 func chapter() -> int:
-	return mini(month(), CHAPTER_COUNT)
+	return chapter_for_month(month())
+
+
+func chapter_for_month(period: int) -> int:
+	if historical_calendar:
+		for index in range(CHAPTER_COUNT - 1, -1, -1):
+			if period >= HISTORICAL_CHAPTER_STARTS[index]:
+				return index + 1
+	return clampi(period, 1, CHAPTER_COUNT)
+
+
+func first_month_of_chapter(chapter_number: int) -> int:
+	return HISTORICAL_CHAPTER_STARTS[chapter_number - 1] if historical_calendar else chapter_number
 
 
 func month() -> int:
-	return floori(float(day - 1) / DAYS_PER_MONTH) + 1
+	return month_of_day(day)
+
+
+func month_of_day(operating_day: int) -> int:
+	if historical_calendar:
+		var date := ModelMarket.date_at(operating_day)
+		return (int(date.year) - 2025) * 12 + int(date.month)
+	return floori(float(operating_day - 1) / DAYS_PER_MONTH) + 1
 
 
 func day_of_month() -> int:
-	return (day - 1) % DAYS_PER_MONTH + 1
+	return day - first_day_of_month(month()) + 1
+
+
+func first_day_of_month(period: int) -> int:
+	return ModelMarket.month_start(period) if historical_calendar else (period - 1) * DAYS_PER_MONTH + 1
+
+
+func days_in_month() -> int:
+	var period := month()
+	return first_day_of_month(period + 1) - first_day_of_month(period)
+
+
+func last_of_month() -> bool:
+	return day == first_day_of_month(month() + 1) - 1
+
+
+func listing_month() -> int:
+	return HISTORICAL_LISTING_MONTH if historical_calendar else CHAPTER_COUNT
 
 
 func awaiting_next_month() -> bool:
@@ -378,7 +441,7 @@ func listing_metrics() -> Dictionary:
 	var profit := 0
 	var revenue := 0
 	var first_month := maxi(LONG_CONTRACT_MONTH + 1, last_closed_month - 1)
-	for index in range((first_month - 1) * DAYS_PER_MONTH, last_closed_month * DAYS_PER_MONTH):
+	for index in range(first_day_of_month(first_month) - 1, first_day_of_month(last_closed_month + 1) - 1):
 		var report := history[index]
 		deliveries += int(report.completed)
 		profit += int(report.net)
@@ -400,8 +463,8 @@ func listing_metrics() -> Dictionary:
 func listing_issue(index: int) -> String:
 	if index < 0 or index >= LISTING_OFFERS.size():
 		return "请选择可用的发行方案。"
-	if finished or chapter() < CHAPTER_COUNT or not month_closed:
-		return "最终章的月末结算后可以申请发行。"
+	if finished or month() < listing_month() or not month_closed:
+		return "2026 年 12 月起可在月末申请发行。" if historical_calendar else "最终章的月末结算后可以申请发行。"
 	if not review_ready():
 		return "需要先完成 %d 天的上市审阅。" % REVIEW_DAYS
 	var offer: Dictionary = LISTING_OFFERS[index]
@@ -444,7 +507,16 @@ func organic_traffic() -> int:
 
 
 func daily_traffic() -> int:
-	return organic_traffic() + int(CAMPAIGNS[campaign].traffic) + int(PRICES[price].traffic) + (BOOST_TRAFFIC if boosting else 0)
+	@warning_ignore("integer_division")
+	var release_demand := int(market_conditions().weights) / 4
+	return organic_traffic() + int(CAMPAIGNS[campaign].traffic) + int(PRICES[price].traffic) + (BOOST_TRAFFIC if boosting else 0) + release_demand
+
+
+func market_conditions() -> Dictionary:
+	if historical_calendar and market_day != day:
+		current_market = ModelMarket.conditions(day)
+		market_day = day
+	return current_market if historical_calendar else {"api": 0, "weights": 0}
 
 
 func service_open(service: int) -> bool:
@@ -499,16 +571,30 @@ func orders() -> Array[Dictionary]:
 func quote_order(service: int, contract_index: int, offer_index: int) -> Dictionary:
 	var customer := "%d:%d" % [service, contract_index]
 	var contract: Array = CONTRACTS[service][contract_index]
+	var market := market_conditions()
+	var work := int(contract[1])
+	var market_rate := 100
+	match service:
+		Service.RENTAL:
+			market_rate += int(market.weights)
+		Service.TRAINING:
+			market_rate += int(market.weights)
+			work += int(market.weights) * 2
+		_:
+			market_rate -= int(market.api)
+			work += int(market.api)
 	return {
 		"id": "%d-%d-%d" % [day, service, offer_index], "day": day,
-		"title": contract[0], "type": service, "work": contract[1], "requirement": contract[2],
-		"reward": roundi(int(contract[3]) * (100 - int(PRICES[price].discount)) / 100.0),
+		"title": contract[0], "type": service, "work": work, "requirement": contract[2],
+		"reward": roundi(int(contract[3]) * (100 - int(PRICES[price].discount)) * market_rate / 10_000.0),
 		"parallel": contract[4] if contract.size() > 4 else 0,
 		"customer": customer, "returning": chapter() > 1 and customers.has(customer),
 	}
 
 
 func market_locked() -> bool:
+	if not api_orders.is_empty():
+		return true
 	for job in jobs:
 		if not job.is_empty() and int(job.order.day) == day:
 			return true
@@ -556,7 +642,7 @@ func marketing_forecast(trials_completed: int) -> Dictionary:
 func location_issue(index: int) -> String:
 	if finished or index < Site.SHARED or index > Site.FULL:
 		return "当前无法签署这份机房协议。"
-	if day <= DAYS_PER_MONTH and not awaiting_next_month():
+	if month() == 1 and not awaiting_next_month():
 		return "第一个月结算后，可以选择搬入托管机房。"
 	var offer: Dictionary = LOCATIONS[index]
 	if index <= location:
@@ -672,7 +758,7 @@ func active_slots() -> int:
 
 
 func long_contract_active() -> bool:
-	return long_contract_signed_day > 0 and not finished and day >= long_contract_signed_day and day < long_contract_signed_day + LONG_CONTRACT_DAYS
+	return long_contract_signed_day > 0 and not finished and not month_closed and day >= long_contract_signed_day and day < long_contract_signed_day + LONG_CONTRACT_DAYS
 
 
 func reserved_for_long_contract(slot: int) -> bool:
@@ -680,11 +766,11 @@ func reserved_for_long_contract(slot: int) -> bool:
 
 
 func long_contract_offer_issue() -> String:
-	if day < LONG_CONTRACT_FIRST_DAY:
+	if not contract_offered_in(month()):
 		return "长约在第三章开放。"
-	if long_contract_signed_day > 0:
-		return "本章的长约已签署。"
-	if day > LONG_CONTRACT_LAST_SIGN_DAY:
+	if contract_signed_this_month():
+		return "本月的长约已签署。"
+	if day > contract_last_sign_day():
 		return "本月剩余天数不足，无法履行整份长约。"
 	if finished or month_closed:
 		return "本轮经营已结束。"
@@ -699,7 +785,7 @@ func long_contract_slot_issue(slot: int) -> String:
 		return "请先租用或购买一张显卡。"
 	if not jobs[slot].is_empty():
 		return "请等这台设备的任务交付后再签约。"
-	if capacity(slot) < LONG_CONTRACT_WORK:
+	if capacity(slot) < contract_work():
 		return "这张卡的吞吐不足以履行长约。"
 	return ""
 
@@ -710,7 +796,129 @@ func sign_long_contract(slot: int) -> String:
 		return issue
 	long_contract_slot = slot
 	long_contract_signed_day = day
+	contract_backup = -1
 	return ""
+
+
+func contract_offered_in(period: int) -> bool:
+	return period >= LONG_CONTRACT_MONTH if historical_calendar else period == LONG_CONTRACT_MONTH
+
+
+func contract_signed_this_month() -> bool:
+	return long_contract_signed_day > 0 and month() == month_of_day(long_contract_signed_day)
+
+
+func contract_last_sign_day(period := 0) -> int:
+	if period == 0:
+		period = month() if historical_calendar else LONG_CONTRACT_MONTH
+	return first_day_of_month(period + 1) - LONG_CONTRACT_DAYS
+
+
+func contract_work() -> int:
+	var market := market_conditions()
+	return LONG_CONTRACT_WORK + 3 * int(market.api) + 2 * int(market.weights)
+
+
+func contract_outlook() -> Dictionary:
+	var shortage := 0
+	if long_contract_active() and historical_calendar:
+		shortage = maxi(0, contract_work() - capacity(long_contract_slot))
+	var covered := shortage > 0 and contract_backup >= 0
+	return {"shortage": shortage, "covered": covered, "cost": shortage * contract_api_unit_cost(contract_backup) if covered else 0}
+
+
+func contract_api_unit_cost(model: int) -> int:
+	return 125 + 35 * int(ModelMarket.models[model].api.tier)
+
+
+func set_contract_backup(model: int) -> String:
+	if not historical_calendar or not long_contract_active() or month_closed:
+		return "这份长约当前无法更改备用 API。"
+	if model != -1 and not ModelMarket.available(model, "api", day):
+		return "备用 API 还未上线。"
+	contract_backup = model
+	return ""
+
+
+func open_models() -> Array[int]:
+	if historical_calendar:
+		return ModelMarket.available_ids("weights", day)
+	return [0, 1, 2]
+
+
+func can_install_model(id: int) -> bool:
+	if historical_calendar:
+		return ModelMarket.available(id, "weights", day)
+	return id >= 0 and id < MODELS.size()
+
+
+func model_data(id: int) -> Dictionary:
+	if historical_calendar:
+		return ModelMarket.models.get(id, {})
+	return MODELS[id] if id >= 0 and id < MODELS.size() else {}
+
+
+func api_assigned(order_id: String) -> bool:
+	return api_orders.any(func(entry: Dictionary) -> bool: return entry.order.id == order_id)
+
+
+func eligible_for_api(order: Dictionary) -> bool:
+	return historical_calendar and order.get("type") in [Service.SINGLE, Service.MULTI]
+
+
+func api_order_issue(order: Dictionary, model: int) -> String:
+	if finished or month_closed or not eligible_for_api(order) or order.get("day") != day:
+		return "只有当天的模型调用订单可以交给 API。"
+	if assigned_slot(order.id) >= 0 or api_assigned(order.id):
+		return "这张订单已经派发。"
+	if api_orders.size() >= DAILY_API_LIMIT:
+		return "今天的 API 派单额度已用完。"
+	if not ModelMarket.available(model, "api", day):
+		return "此模型 API 还未上线。"
+	if int(ModelMarket.models[model].api.tier) < int(order.requirement):
+		return "这项 API 的质量等级低于订单要求。"
+	return ""
+
+
+func assign_api(order: Dictionary, model: int) -> String:
+	var issue := api_order_issue(order, model)
+	if not issue.is_empty():
+		return issue
+	if not orders().has(order):
+		return "订单报价已变更，请重新选择。"
+	api_orders.append({"order": order.duplicate(true), "model": model})
+	return ""
+
+
+func unassign_api(order_id: String) -> String:
+	for index in range(api_orders.size()):
+		if api_orders[index].order.id == order_id:
+			api_orders.remove_at(index)
+			return ""
+	return "这张订单没有交给 API。"
+
+
+func api_cost(order: Dictionary, model: int) -> int:
+	return int(order.work) * (30 + 18 * int(ModelMarket.models[model].api.tier))
+
+
+func valid_api_orders() -> bool:
+	if api_orders.is_empty():
+		return true
+	if not historical_calendar or month_closed or finished or api_orders.size() > DAILY_API_LIMIT:
+		return false
+	var seen := {}
+	for entry in api_orders:
+		var model: Variant = entry.get("model")
+		var order: Variant = entry.get("order")
+		if not model is int or not order is Dictionary or not ModelMarket.available(model, "api", day):
+			return false
+		if not orders().has(order) or not eligible_for_api(order):
+			return false
+		if seen.has(order.id) or assigned_slot(order.id) >= 0 or int(ModelMarket.models[model].api.tier) < int(order.requirement):
+			return false
+		seen[order.id] = true
+	return true
 
 
 func rack_limit() -> int:
@@ -846,7 +1054,9 @@ func set_model(slot: int, model: int) -> String:
 		return "长约履行期间锁定设备配置。"
 	if not jobs[slot].is_empty():
 		return "任务进行期间锁定模型。"
-	if int(MODELS[model].vram) > int(HARDWARE[slot].vram):
+	if not can_install_model(model):
+		return "模型权重尚未开放。"
+	if int(model_data(model).vram) > int(HARDWARE[slot].vram):
 		return "这台设备的显存不足以部署该模型。"
 	installed[slot] = model
 	return ""
@@ -860,7 +1070,7 @@ func capacity(slot: int, service: int = Service.RENTAL, factor: float = -1.0, se
 		var model := installed[slot] if selected_model == CURRENT_MODEL else selected_model
 		if model < 0:
 			return 0
-		multiplier = int(MODELS[model].speed)
+		multiplier = int(model_data(model).get("speed", 0))
 	return floori(int(HARDWARE[slot].speed) * multiplier * (throughput_factor() if factor < 0.0 else factor))
 
 
@@ -868,7 +1078,7 @@ func concurrency(slot: int, selected_model: int = CURRENT_MODEL) -> int:
 	var model := installed[slot] if selected_model == CURRENT_MODEL else selected_model
 	if not device_active(slot) or model < 0:
 		return 0
-	var limit := float(HARDWARE[slot].parallel) / int(MODELS[model].parallel_cost)
+	var limit := float(HARDWARE[slot].parallel) / int(model_data(model).get("parallel_cost", 1))
 	return floori(limit * throughput_factor())
 
 
@@ -888,7 +1098,7 @@ func assignment_issue(slot: int, order: Dictionary, selected_model: int = CURREN
 		return "这张卡已分配给长约客户。"
 	if not jobs[slot].is_empty():
 		return "这台设备已经有任务。"
-	if assigned_slot(order.id) >= 0:
+	if assigned_slot(order.id) >= 0 or api_assigned(order.id):
 		return "这张订单已经派发。"
 	var service := int(order.type)
 	var model := installed[slot] if selected_model == CURRENT_MODEL else selected_model
@@ -896,16 +1106,21 @@ func assignment_issue(slot: int, order: Dictionary, selected_model: int = CURREN
 		return "这项业务暂未开放。"
 	if service != Service.RENTAL and model < 0:
 		return "请先在配置里部署模型。"
-	if service != Service.RENTAL and int(MODELS[model].vram) > int(HARDWARE[slot].vram):
+	if service != Service.RENTAL and not can_install_model(model):
+		return "模型权重尚未开放。"
+	var profile := model_data(model)
+	if service != Service.RENTAL and int(profile.vram) > int(HARDWARE[slot].vram):
 		return "这台设备的显存不足以部署该模型。"
 	var throughput := capacity(slot, service, -1.0, model)
 	if service == Service.TRAINING:
-		if model != int(order.requirement):
+		if historical_calendar and int(profile.quality) < int(order.requirement) + 1:
+			return "当前模型的质量低于微调订单要求。"
+		if not historical_calendar and model != int(order.requirement):
 			return "此单指定 %s，请在配卡时选择该模型。" % MODELS[order.requirement].name
-		if int(MODELS[model].vram) + TRAINING_VRAM > int(HARDWARE[slot].vram):
+		if int(profile.vram) + TRAINING_VRAM > int(HARDWARE[slot].vram):
 			return "微调还需 %d GB 显存，这台设备的显存不足。" % TRAINING_VRAM
 	else:
-		if service != Service.RENTAL and int(MODELS[model].quality) < int(order.requirement):
+		if service != Service.RENTAL and int(profile.quality) < int(order.requirement):
 			return "当前模型的质量低于订单要求。"
 		if int(order.work) > throughput:
 			return "这台设备的日吞吐不足，请换更快的卡或调整配置。"
@@ -972,7 +1187,8 @@ func next_crew_assignment(offers: Array[Dictionary]) -> Dictionary:
 	var plan := {}
 	var best_daily := -1.0
 	var best_capacity := 0
-	var needs_cash := day_of_month() == DAYS_PER_MONTH and cash + int(monthly_bill().net) + int(forecast().net) <= 0
+	var needs_cash := last_of_month() and cash + int(monthly_bill().net) + int(forecast().net) <= 0
+	var local_models := open_models()
 	for slot in range(jobs.size()):
 		if not device_active(slot) or not jobs[slot].is_empty():
 			continue
@@ -982,9 +1198,8 @@ func next_crew_assignment(offers: Array[Dictionary]) -> Dictionary:
 			var service := int(order.type)
 			if service == Service.TRAINING and not CREWS[crew].training:
 				continue
-			var rental := service == Service.RENTAL
-			for model_index in range(1 if rental else MODELS.size()):
-				var model := CURRENT_MODEL if rental else model_index
+			var candidates := [CURRENT_MODEL] if service == Service.RENTAL else local_models
+			for model in candidates:
 				if not assignment_issue(slot, order, model).is_empty():
 					continue
 				var throughput := capacity(slot, service, -1.0, model)
@@ -1000,6 +1215,17 @@ func next_crew_assignment(offers: Array[Dictionary]) -> Dictionary:
 	return plan
 
 
+func device_utilization(slot: int) -> float:
+	if not device_active(slot):
+		return 0.0
+	if reserved_for_long_contract(slot):
+		return minf(float(contract_work()) / capacity(slot), 1.0)
+	var job := jobs[slot]
+	if job.is_empty():
+		return 0.0
+	return minf(float(job.remaining) / capacity(slot, int(job.order.type)), 1.0)
+
+
 func utilities(assume_busy_slot: int = -1) -> Dictionary:
 	var kwh := 0.0
 	var sound := pow(10.0, 32.0 / 10.0)
@@ -1008,12 +1234,8 @@ func utilities(assume_busy_slot: int = -1) -> Dictionary:
 			continue
 		var hardware: Dictionary = HARDWARE[slot]
 		var job := jobs[slot]
-		var active_hours := 0.0
 		var reserved := reserved_for_long_contract(slot)
-		if reserved:
-			active_hours = 24.0 * minf(float(LONG_CONTRACT_WORK) / capacity(slot), 1.0)
-		elif not job.is_empty():
-			active_hours = 24.0 * minf(float(job.remaining) / capacity(slot, int(job.order.type)), 1.0)
+		var active_hours := 24.0 * device_utilization(slot)
 		kwh += float(hardware.idle_kw) * (24.0 - active_hours) + float(hardware.load_kw) * active_hours
 		var db := float(hardware.idle_db) if not reserved and job.is_empty() and slot != assume_busy_slot else float(hardware.load_db)
 		sound += pow(10.0, (db - (8.0 if quiet else 0.0)) / 10.0)
@@ -1035,9 +1257,11 @@ func forecast() -> Dictionary:
 	var training := 0
 	var trials := 0
 	var facility_income := 0
-	var long_contract_income := LONG_CONTRACT_RATE if long_contract_active() else 0
+	var risk := contract_outlook()
+	var missed := int(risk.shortage) > 0 and not bool(risk.covered)
+	var long_contract_income := LONG_CONTRACT_RATE if long_contract_active() and not missed else 0
 	var client_revenue := {}
-	var costs := {"hardware": 0, "energy": 0, "site": 0, "ads": 0, "boost": 0, "interest": 0, "overhead": 0, "maintenance": 0, "wages": 0, "review_fee": 0}
+	var costs := {"hardware": 0, "energy": 0, "site": 0, "ads": 0, "boost": 0, "interest": 0, "overhead": 0, "maintenance": 0, "wages": 0, "review_fee": 0, "api_cost": int(risk.cost), "contract_penalty": LONG_CONTRACT_PENALTY if missed else 0}
 	var use := utilities()
 	if not finished and not awaiting_next_month():
 		facility_income = int(tenant_contract().get("daily", 0))
@@ -1045,6 +1269,12 @@ func forecast() -> Dictionary:
 			client_revenue[tenant_contract().name] = facility_income
 		if long_contract_income > 0:
 			client_revenue[LONG_CONTRACT_CLIENT] = long_contract_income
+		for entry in api_orders:
+			var order: Dictionary = entry.order
+			revenue += int(order.reward)
+			completed += 1
+			costs.api_cost += api_cost(order, int(entry.model))
+			client_revenue[order.title] = int(client_revenue.get(order.title, 0)) + int(order.reward)
 		for slot in range(jobs.size()):
 			var job := jobs[slot]
 			if not job.is_empty() and int(job.remaining) <= capacity(slot, int(job.order.type)):
@@ -1081,6 +1311,7 @@ func forecast() -> Dictionary:
 		"site": costs.site, "ads": costs.ads, "interest": costs.interest,
 		"boost": costs.boost, "overhead": costs.overhead, "marketing": marketing_forecast(trials),
 		"maintenance": costs.maintenance, "wages": costs.wages, "review_fee": costs.review_fee,
+		"api_cost": costs.api_cost, "contract_penalty": costs.contract_penalty,
 		"noise": use.noise, "goodwill": use.goodwill, "kwh": use.kwh,
 	}
 
@@ -1091,8 +1322,8 @@ func monthly_bill(month := 0) -> Dictionary:
 		bill[field] = 0
 	if month == 0:
 		month = self.month()
-	var first_day := (month - 1) * DAYS_PER_MONTH + 1
-	var last_day := month * DAYS_PER_MONTH
+	var first_day := first_day_of_month(month)
+	var last_day := first_day_of_month(month + 1) - 1
 	for report in history:
 		if int(report.day) < first_day or int(report.day) > last_day:
 			continue
@@ -1111,6 +1342,11 @@ func settle() -> Dictionary:
 	report["location"] = location
 	report["crew_orders"] = crew_dispatched
 	var results: Array[Dictionary] = []
+	for entry in api_orders:
+		var order: Dictionary = entry.order
+		results.append({"title": order.title, "text": "已交付", "paid": last_of_month()})
+		customers[order.customer] = int(customers.get(order.customer, 0)) + 1
+	api_orders.clear()
 	for slot in range(jobs.size()):
 		var job := jobs[slot]
 		if job.is_empty():
@@ -1118,7 +1354,7 @@ func settle() -> Dictionary:
 		job.remaining = maxi(0, int(job.remaining) - capacity(slot, int(job.order.type)))
 		if int(job.remaining) == 0:
 			var trial: bool = job.order.get("trial", false)
-			results.append({"title": job.order.title, "text": "试用完成" if trial else "已交付", "paid": not trial and day_of_month() == DAYS_PER_MONTH})
+			results.append({"title": job.order.title, "text": "试用完成" if trial else "已交付", "paid": not trial and last_of_month()})
 			var customer: String = job.order.get("customer", "")
 			if not trial and not customer.is_empty():
 				customers[customer] = int(customers.get(customer, 0)) + 1
@@ -1140,7 +1376,7 @@ func settle() -> Dictionary:
 	ad_pressure = int(report.marketing.pressure)
 	neighbors = clampi(neighbors + int(report.goodwill), 0, 100)
 	history.append(report)
-	if day_of_month() == DAYS_PER_MONTH:
+	if last_of_month():
 		var bill := monthly_bill()
 		cash += int(bill.net)
 		month_closed = true
