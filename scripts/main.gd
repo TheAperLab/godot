@@ -412,10 +412,13 @@ func show_model_market() -> void:
 	var market := game.market_conditions()
 	ledger_pair(content, "经营日期", ModelMarket.date_label(game.day), INK, true)
 	ledger_pair(content, "调用订单报价 / 裸卡与微调报价", "−%d%% / +%d%%" % [market.api, market.weights], VIOLET)
-	content.add_child(paragraph("订单可通过 API 代交付，费用记入月账。公开权重可在显卡配置中部署。"))
+	content.add_child(paragraph("API 在上线当天可用于接单。机柜部署采用季度目录，季度内开放的权重可入选下一批。"))
+	var batch := action("本季可部署模型 · %d 款" % game.open_models().size(), "default")
+	batch.pressed.connect(show_deployment_batch)
+	content.add_child(batch)
 	var events := ModelMarket.recent(game.day, game.day)
 	if events.is_empty():
-		content.add_child(paragraph("本轮还没有新发布。设备可以部署开局已有的模型权重。"))
+		content.add_child(paragraph("本轮还没有新的发布记录。"))
 	else:
 		var entries := add_scroll_list(content, minf(270, events.size() * 26.0 + 8))
 		for event in events:
@@ -425,13 +428,28 @@ func show_model_market() -> void:
 			name.tooltip_text = event.source
 			entries.add_child(name)
 	if not ModelMarket.cutoff.is_empty() and game.day > ModelMarket.day_from_date(ModelMarket.cutoff):
-		content.add_child(paragraph("已超过资料最后核对日 %s。已开放的模型可继续使用。" % ModelMarket.cutoff))
+		content.add_child(paragraph("已超过资料最后核对日 %s。已有 API 和季度目录仍可使用。" % ModelMarket.cutoff))
 	if not game.finished and not game.month_closed:
 		var advance := action("按当前运维计划推进最多 7 天", "default")
 		advance.disabled = not game.auto_dispatch
 		advance.pressed.connect(advance_operating_week)
 		content.add_child(advance)
 		content.add_child(paragraph("开启运维自动派单后可批量推进，遇新发布、月结或长约交付风险时暂停。", 12))
+
+
+func show_deployment_batch() -> void:
+	var content := open_dialog("本季可部署模型", 530)
+	var next := ModelMarket.date_label(ModelMarket.quarter_start(game.day, 1))
+	ledger_pair(content, "下次轮换", next, INK, true)
+	content.add_child(paragraph("每季首日按已开放权重更新目录，优先补入近期模型。机柜里已经部署的模型可以继续使用。"))
+	var models := game.open_models()
+	var entries := add_scroll_list(content, minf(340, models.size() * 31.0 + 8))
+	for id in models:
+		var model := game.model_data(id)
+		ledger_pair(entries, model.name, "%d GB · 质量 %d" % [model.vram, model.quality], INK)
+	var history_button := action("返回发布时间轴", "default")
+	history_button.pressed.connect(show_model_market)
+	content.add_child(history_button)
 
 
 func advance_operating_week() -> void:
@@ -972,11 +990,15 @@ func show_second_month_end() -> void:
 
 func begin_next_month() -> void:
 	var previous_chapter := game.chapter()
+	var previous_quarter := ModelMarket.quarter_start(game.day)
 	var issue := game.advance_month(false)
 	if issue.is_empty():
 		chapter_brief_pending = game.chapter() > previous_chapter
 	close_dialog()
-	update_status(issue, "第 %d 个月开始。场地、设备和客户已带入本月。" % game.month())
+	var status := "第 %d 个月开始。场地、设备和客户已带入本月。" % game.month()
+	if game.historical_calendar and ModelMarket.quarter_start(game.day) != previous_quarter:
+		status = "季度部署目录已更新，现有设备配置继续生效。"
+	update_status(issue, status)
 	if not issue.is_empty():
 		show_chapter_end()
 	elif chapter_brief_pending:
@@ -1292,9 +1314,15 @@ func show_configuration(slot: int) -> void:
 	elif not game.service_open(Business.Service.SINGLE):
 		content.add_child(paragraph("目前仅提供裸卡算力租赁。累计交付 2 单后可部署模型。", 13, ORANGE))
 	var models := content
+	var model_ids := game.open_models()
 	if game.historical_calendar:
-		models = add_scroll_list(content, 270)
-	for model_id in game.open_models():
+		var next := ModelMarket.date_label(ModelMarket.quarter_start(game.day, 1))
+		ledger_pair(content, "本季机柜目录", "下次轮换 " + next, VIOLET)
+		var installed := game.installed[slot]
+		if installed >= 0 and not model_ids.has(installed):
+			content.add_child(paragraph("仍在运行 %s。切换模型后，需等它重新入选目录才能再部署。" % game.model_data(installed).name))
+		models = add_scroll_list(content, minf(270, model_ids.size() * 46.0 + 5))
+	for model_id in model_ids:
 		var model := game.model_data(model_id)
 		var chosen := game.installed[slot] == model_id
 		var fits := int(model.vram) <= int(hardware.vram)

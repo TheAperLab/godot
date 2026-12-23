@@ -86,6 +86,7 @@ func _initialize() -> void:
 	verify_campaign()
 	verify_staff_and_portfolio()
 	verify_historical_releases()
+	verify_quarterly_deployment()
 	verify_historical_contract()
 	verify_historical_campaign()
 	if failures == 0:
@@ -453,7 +454,7 @@ func verify_historical_releases() -> void:
 	var jan20 := ModelMarket.day_from_date("2025-01-20")
 	var m4_day := ModelMarket.day_from_date("2026-12-03")
 	expect(not ModelMarket.available(r1, "api", jan20 - 1) and ModelMarket.available(r1, "api", jan20), "DeepSeek-R1 API opens on the historical day")
-	expect(not ModelMarket.available(distill, "weights", jan20 - 1) and ModelMarket.available(distill, "weights", jan20), "Distilled weights become installable on their release day")
+	expect(not ModelMarket.available(distill, "weights", jan20 - 1) and ModelMarket.available(distill, "weights", jan20), "The distilled weights release is recorded on its historical date")
 	expect(not ModelMarket.available(m4, "api", m4_day - 1) and ModelMarket.available(m4, "api", m4_day), "MiniMax M4 opens on its API date")
 	expect(not ModelMarket.available(m4, "weights", 730) and not ModelMarket.available(qwen4, "weights", m4_day) and ModelMarket.available(qwen4, "weights", m4_day + 1), "Unknown M4 weight dates stay locked and Qwen4 follows its independent weight date")
 	game.day = jan20 - 1
@@ -465,7 +466,7 @@ func verify_historical_releases() -> void:
 	game.day = jan20
 	var after := game.quote_order(Business.Service.SINGLE, 0, 0)
 	expect(int(after.reward) < int(before.reward) and int(after.work) > int(before.work), "API launch reduces the price of a matching new quote and increases its load")
-	expect(game.set_model(1, distill).is_empty(), "The checkpoint can be deployed once its weights open")
+	expect(not game.set_model(1, distill).is_empty(), "Weight release does not disrupt the current quarter batch")
 	var offer := {}
 	for order in game.orders():
 		if game.eligible_for_api(order) and game.api_order_issue(order, r1).is_empty():
@@ -477,6 +478,39 @@ func verify_historical_releases() -> void:
 	expect(game.device_utilization(1) == 0 and not game.assignment_issue(1, offer).is_empty(), "API delivery consumes no GPU hours and prevents duplicate local dispatch")
 	var report := game.settle()
 	expect(int(report.api_cost) > 0 and int(report.completed) == 1 and game.cash == cash and game.api_orders.is_empty(), "API work is delivered with a monthly expense and cleared from the queue")
+
+
+func verify_quarterly_deployment() -> void:
+	var game := Business.new()
+	var old_model := market_model_id("Qwen2.5-32B-Instruct")
+	var new_model := market_model_id("DeepSeek-R1-Distill-Qwen-32B")
+	expect(game.purchase_rack().is_empty() and game.lease(1).is_empty() and game.set_quiet(true).is_empty(), "Prepare the quarterly deployment route")
+	var opening_batch := game.open_models().duplicate()
+	while game.month() <= 3 and not game.finished:
+		if game.month() == 3 and game.last_of_month():
+			break
+		run_campaign_day(game)
+		if game.awaiting_next_month() and game.month() < 3:
+			game.advance_month(false)
+	expect(game.day == ModelMarket.day_from_date("2025-03-31") and game.open_models() == opening_batch, "The active deployment catalogue is fixed throughout the quarter")
+	expect(game.set_model(1, old_model).is_empty(), "An opening model can still be deployed at the first quarter boundary")
+	game.settle()
+	expect(game.advance_month(false).is_empty(), "Change the quarter at the month transition")
+	expect(ModelMarket.quarter_start(game.day) == game.day and ModelMarket.date_label(game.day) == "2025-04-01", "Quarter rotation uses the real calendar")
+	expect(game.can_install_model(new_model) and not game.can_install_model(old_model), "The new quarter adds released weights and retires the old choice")
+	var order := game.quote_order(Business.Service.SINGLE, 0, 0)
+	expect(game.assignment_issue(1, order).is_empty() and game.installed[1] == old_model, "A retired deployment can still accept compatible orders")
+	var restored := Business.new()
+	expect(restored.restore_snapshot(game.snapshot()) and restored.installed[1] == old_model and restored.open_models() == game.open_models(), "An active deployment and its current catalogue survive loading")
+	expect(restored.set_model(1, new_model).is_empty() and not restored.set_model(1, old_model).is_empty(), "Switching away from an old deployment respects the current catalogue")
+	for period in range(1, 25, 3):
+		game.day = game.first_day_of_month(period)
+		var tiers := {}
+		for id in game.open_models():
+			var model := game.model_data(id)
+			expect(int(model.weights.day) <= game.day, "Quarterly deployments never precede their real weights release")
+			tiers[model.quality] = true
+		expect(tiers.size() == 3, "Every quarter keeps light, medium and high quality choices")
 
 
 func verify_historical_contract() -> void:

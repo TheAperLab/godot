@@ -78,9 +78,35 @@ static func available_ids(channel: String, day: int) -> Array[int]:
 		if available(id, channel, day):
 			ids.append(id)
 	ids.sort_custom(func(a: int, b: int) -> bool:
-		return int(models[a][channel].day) > int(models[b][channel].day)
+		var first := int(models[a][channel].day)
+		var second := int(models[b][channel].day)
+		return first > second if first != second else a < b
 	)
 	return ids
+
+
+static func quarter_start(day: int, offset := 0) -> int:
+	var date := date_at(day)
+	@warning_ignore("integer_division")
+	var first_month := (int(date.month) - 1) / 3 * 3 + 1
+	return month_start((int(date.year) - 2025) * 12 + first_month + 3 * offset)
+
+
+static func deployment_batch(start: int, largest_vram: int) -> Array[int]:
+	var batch: Array[int] = []
+	var tiers := {}
+	var previous_start := quarter_start(start, -1)
+	for id in available_ids("weights", start):
+		var model: Dictionary = models[id]
+		if int(model.vram) > largest_vram:
+			continue
+		var tier := int(model.quality)
+		var recent_release := int(model.weights.day) > previous_start
+		# Keep one compatible choice in quieter quarters.
+		if recent_release or not tiers.has(tier):
+			batch.append(id)
+			tiers[tier] = true
+	return batch
 
 
 static func recent(day: int, lookback: int) -> Array[Dictionary]:

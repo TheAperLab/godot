@@ -184,6 +184,8 @@ var api_orders: Array[Dictionary] = []
 var contract_backup := -1
 var market_day := 0
 var current_market := {"api": 0, "weights": 0}
+var deployment_quarter := 0
+var deployment_models: Array[int] = []
 
 
 func _init(use_historical_calendar := true) -> void:
@@ -212,6 +214,7 @@ func restore_snapshot(state: Dictionary) -> bool:
 		api_orders.clear()
 		contract_backup = -1
 	market_day = 0
+	deployment_quarter = 0
 	if before_contract:
 		long_contract_slot = -1
 		long_contract_signed_day = 0
@@ -321,7 +324,7 @@ func valid_equipment() -> bool:
 	for slot in range(HARDWARE.size()):
 		if racks.count(slot) != (1 if device_active(slot) else 0) or (leased[slot] and owned[slot]):
 			return false
-		if installed[slot] != -1 and not can_install_model(installed[slot]):
+		if installed[slot] != -1 and not weights_released(installed[slot]):
 			return false
 		var job := jobs[slot]
 		if job.is_empty():
@@ -841,12 +844,23 @@ func set_contract_backup(model: int) -> String:
 
 
 func open_models() -> Array[int]:
-	if historical_calendar:
-		return ModelMarket.available_ids("weights", day)
-	return [0, 1, 2]
+	if not historical_calendar:
+		return [0, 1, 2]
+	var start := ModelMarket.quarter_start(day)
+	if deployment_quarter != start:
+		var largest_vram := 0
+		for card in HARDWARE:
+			largest_vram = maxi(largest_vram, int(card.vram))
+		deployment_models = ModelMarket.deployment_batch(start, largest_vram)
+		deployment_quarter = start
+	return deployment_models
 
 
 func can_install_model(id: int) -> bool:
+	return open_models().has(id)
+
+
+func weights_released(id: int) -> bool:
 	if historical_calendar:
 		return ModelMarket.available(id, "weights", day)
 	return id >= 0 and id < MODELS.size()
@@ -1054,8 +1068,10 @@ func set_model(slot: int, model: int) -> String:
 		return "长约履行期间锁定设备配置。"
 	if not jobs[slot].is_empty():
 		return "任务进行期间锁定模型。"
-	if not can_install_model(model):
+	if not weights_released(model):
 		return "模型权重尚未开放。"
+	if not can_install_model(model):
+		return "本季度不开放新增部署。"
 	if int(model_data(model).vram) > int(HARDWARE[slot].vram):
 		return "这台设备的显存不足以部署该模型。"
 	installed[slot] = model
@@ -1106,8 +1122,10 @@ func assignment_issue(slot: int, order: Dictionary, selected_model: int = CURREN
 		return "这项业务暂未开放。"
 	if service != Service.RENTAL and model < 0:
 		return "请先在配置里部署模型。"
-	if service != Service.RENTAL and not can_install_model(model):
+	if service != Service.RENTAL and not weights_released(model):
 		return "模型权重尚未开放。"
+	if service != Service.RENTAL and model != installed[slot] and not can_install_model(model):
+		return "本季度不开放新增部署。"
 	var profile := model_data(model)
 	if service != Service.RENTAL and int(profile.vram) > int(HARDWARE[slot].vram):
 		return "这台设备的显存不足以部署该模型。"
@@ -1194,11 +1212,16 @@ func next_crew_assignment(offers: Array[Dictionary]) -> Dictionary:
 			continue
 		if location == Site.HOME and neighbors + int(utilities(slot).goodwill) <= EVICTION_THRESHOLD:
 			continue
+		var slot_models := local_models
+		var deployed := installed[slot]
+		if deployed >= 0 and not slot_models.has(deployed):
+			slot_models = local_models.duplicate()
+			slot_models.push_front(deployed)
 		for order in offers:
 			var service := int(order.type)
 			if service == Service.TRAINING and not CREWS[crew].training:
 				continue
-			var candidates := [CURRENT_MODEL] if service == Service.RENTAL else local_models
+			var candidates := [CURRENT_MODEL] if service == Service.RENTAL else slot_models
 			for model in candidates:
 				if not assignment_issue(slot, order, model).is_empty():
 					continue
