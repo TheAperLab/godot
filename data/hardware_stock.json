@@ -5,7 +5,12 @@
       "cards": [
         "a100",
         "h100",
-        "mi300"
+        "mi300",
+        "arcb580",
+        "h200",
+        "h200nvl",
+        "h20",
+        "l40s"
       ]
     },
     {
@@ -13,7 +18,14 @@
       "cards": [
         "a100",
         "rtx5090",
-        "rx9070xt"
+        "rx9070xt",
+        "arcb570",
+        "rtx5080",
+        "rtx5070ti",
+        "rtx5070",
+        "rtx5090d",
+        "rx9070",
+        "mi325x"
       ]
     },
     {
@@ -22,7 +34,14 @@
         "h800",
         "rtx5060ti",
         "rtx5090",
-        "b200"
+        "b200",
+        "rtx5060ti8",
+        "rtx5060",
+        "rtx5050",
+        "rx9070gre",
+        "rx9060xt16",
+        "rx9060xt8",
+        "h200nvl"
       ]
     },
     {
@@ -31,7 +50,19 @@
         "r9700",
         "rtxpro6000",
         "mi350x",
-        "b300"
+        "b300",
+        "rtx5090dv2",
+        "rx9060",
+        "arcb50",
+        "arcb60",
+        "w7900d",
+        "rtxpro2000",
+        "rtxpro4000sff",
+        "rtxpro6000maxq",
+        "rtx5080",
+        "rtxpro4000",
+        "rtxpro4500",
+        "rtxpro500048"
       ]
     },
     {
@@ -41,7 +72,14 @@
         "h100",
         "rtxpro5000",
         "mi355x",
-        "b200"
+        "b200",
+        "arcb580",
+        "rtx5070",
+        "rx9070",
+        "rtxpro4000sff",
+        "rtxpro500048",
+        "h200",
+        "mi325x"
       ]
     },
     {
@@ -50,7 +88,15 @@
         "rtx5060ti",
         "rtxpro6000server",
         "mi350x",
-        "b300"
+        "b300",
+        "arcb570",
+        "rtx5080",
+        "rtx5090dv2",
+        "rx9060xt16",
+        "arcb60",
+        "rtxpro4500",
+        "l40s",
+        "h200nvl"
       ]
     },
     {
@@ -58,7 +104,14 @@
       "cards": [
         "arcb70",
         "rtxpro6000",
-        "mi355x"
+        "mi355x",
+        "rx9070xt",
+        "rtx5070ti",
+        "rtx5060",
+        "rx9060xt8",
+        "rtxpro2000",
+        "rtxpro6000maxq",
+        "h200"
       ]
     },
     {
@@ -68,7 +121,14 @@
         "r9700",
         "mi350p",
         "rtxpro5000",
-        "b300"
+        "b300",
+        "rtx5050",
+        "rx9070gre",
+        "arcb50",
+        "w7900d",
+        "rtxpro4000",
+        "rtxpro500048",
+        "mi325x"
       ]
     }
   ],
@@ -105,7 +165,8 @@
       "in_market_since": "2025-01-01",
       "segment": "entry",
       "used_at_opening": true,
-      "historical_sale_site": "home"
+      "historical_sale_site": "home",
+      "category": "compute"
     },
     {
       "slot": 1,
@@ -124,7 +185,8 @@
       "load_db": 54,
       "in_market_since": "2025-01-01",
       "segment": "professional",
-      "used_at_opening": true
+      "used_at_opening": true,
+      "category": "compute"
     },
     {
       "slot": 2,
@@ -143,7 +205,8 @@
       "load_db": 61,
       "in_market_since": "2025-01-01",
       "segment": "server",
-      "used_at_opening": true
+      "used_at_opening": true,
+      "category": "compute"
     },
     {
       "slot": 3,
@@ -162,7 +225,8 @@
       "load_db": 53,
       "in_market_since": "2025-01-01",
       "segment": "professional",
-      "used_at_opening": true
+      "used_at_opening": true,
+      "category": "compute"
     },
     {
       "slot": 4,
@@ -180,7 +244,8 @@
       "idle_db": 51,
       "load_db": 63,
       "in_market_since": "2025-05-23",
-      "segment": "server"
+      "segment": "server",
+      "category": "compute"
     },
     {
       "slot": 5,
@@ -198,7 +263,8 @@
       "idle_db": 53,
       "load_db": 65,
       "in_market_since": "2025-08-15",
-      "segment": "high_density"
+      "segment": "high_density",
+      "category": "compute"
     },
     {
       "slot": 6,
@@ -216,7 +282,8 @@
       "idle_db": 41,
       "load_db": 56,
       "in_market_since": "2025-01-30",
-      "segment": "entry"
+      "segment": "entry",
+      "category": "gaming"
     },
     {
       "slot": 7,
@@ -234,7 +301,8 @@
       "idle_db": 37,
       "load_db": 50,
       "in_market_since": "2025-03-06",
-      "segment": "entry"
+      "segment": "entry",
+      "category": "gaming"
     },
     {
       "slot": 8,
@@ -252,7 +320,8 @@
       "idle_db": 36,
       "load_db": 46,
       "in_market_since": "2025-04-16",
-      "segment": "entry"
+      "segment": "entry",
+      "category": "gaming"
     },
     {
       "slot": 9,
@@ -270,7 +339,8 @@
       "idle_db": 38,
       "load_db": 50,
       "in_market_since": "2025-07-23",
-      "segment": "entry"
+      "segment": "entry",
+      "category": "workstation"
     },
     {
       "slot": 10,
@@ -288,7 +358,8 @@
       "idle_db": 42,
       "load_db": 56,
       "in_market_since": "2025-03-18",
-      "segment": "professional"
+      "segment": "professional",
+      "category": "workstation"
     },
     {
       "slot": 11,
@@ -306,7 +377,8 @@
       "idle_db": 51,
       "load_db": 63,
       "in_market_since": "2025-09-30",
-      "segment": "high_density"
+      "segment": "high_density",
+      "category": "compute"
     },
     {
       "slot": 12,
@@ -324,7 +396,8 @@
       "idle_db": 54,
       "load_db": 65,
       "in_market_since": "2025-10-27",
-      "segment": "high_density"
+      "segment": "high_density",
+      "category": "compute"
     },
     {
       "slot": 13,
@@ -342,7 +415,8 @@
       "idle_db": 39,
       "load_db": 51,
       "in_market_since": "2025-10-21",
-      "segment": "professional"
+      "segment": "professional",
+      "category": "workstation"
     },
     {
       "slot": 14,
@@ -360,7 +434,8 @@
       "idle_db": 45,
       "load_db": 59,
       "in_market_since": "2026-01-29",
-      "segment": "professional"
+      "segment": "professional",
+      "category": "compute"
     },
     {
       "slot": 15,
@@ -378,7 +453,8 @@
       "idle_db": 37,
       "load_db": 49,
       "in_market_since": "2026-04-30",
-      "segment": "entry"
+      "segment": "entry",
+      "category": "workstation"
     },
     {
       "slot": 16,
@@ -396,7 +472,559 @@
       "idle_db": 46,
       "load_db": 57,
       "in_market_since": "2026-09-14",
-      "segment": "server"
+      "segment": "server",
+      "category": "compute"
+    },
+    {
+      "slot": 17,
+      "key": "arcb580",
+      "name": "Intel Arc B580",
+      "vram": 12,
+      "speed": 17,
+      "parallel": 12,
+      "rent": 0,
+      "price": 16500,
+      "maintenance": 310,
+      "sale_site": "home",
+      "idle_kw": 0.08,
+      "load_kw": 0.19,
+      "idle_db": 32,
+      "load_db": 44,
+      "in_market_since": "2024-12-13",
+      "segment": "entry",
+      "category": "gaming"
+    },
+    {
+      "slot": 18,
+      "key": "arcb570",
+      "name": "Intel Arc B570",
+      "vram": 10,
+      "speed": 15,
+      "parallel": 10,
+      "rent": 0,
+      "price": 13800,
+      "maintenance": 275,
+      "sale_site": "home",
+      "idle_kw": 0.07,
+      "load_kw": 0.15,
+      "idle_db": 31,
+      "load_db": 42,
+      "in_market_since": "2025-01-16",
+      "segment": "entry",
+      "category": "gaming"
+    },
+    {
+      "slot": 19,
+      "key": "rtx5080",
+      "name": "RTX 5080",
+      "vram": 16,
+      "speed": 29,
+      "parallel": 18,
+      "rent": 0,
+      "price": 33900,
+      "maintenance": 520,
+      "sale_site": "home",
+      "idle_kw": 0.13,
+      "load_kw": 0.36,
+      "idle_db": 39,
+      "load_db": 51,
+      "in_market_since": "2025-01-30",
+      "segment": "entry",
+      "category": "gaming"
+    },
+    {
+      "slot": 20,
+      "key": "rtx5070ti",
+      "name": "RTX 5070 Ti",
+      "vram": 16,
+      "speed": 26,
+      "parallel": 16,
+      "rent": 0,
+      "price": 28200,
+      "maintenance": 480,
+      "sale_site": "home",
+      "idle_kw": 0.12,
+      "load_kw": 0.3,
+      "idle_db": 37,
+      "load_db": 49,
+      "in_market_since": "2025-02-20",
+      "segment": "entry",
+      "category": "gaming"
+    },
+    {
+      "slot": 21,
+      "key": "rtx5070",
+      "name": "RTX 5070",
+      "vram": 12,
+      "speed": 22,
+      "parallel": 14,
+      "rent": 0,
+      "price": 22700,
+      "maintenance": 400,
+      "sale_site": "home",
+      "idle_kw": 0.1,
+      "load_kw": 0.25,
+      "idle_db": 36,
+      "load_db": 47,
+      "in_market_since": "2025-03-04",
+      "segment": "entry",
+      "category": "gaming"
+    },
+    {
+      "slot": 22,
+      "key": "rtx5060",
+      "name": "RTX 5060",
+      "vram": 8,
+      "speed": 15,
+      "parallel": 10,
+      "rent": 0,
+      "price": 12500,
+      "maintenance": 260,
+      "sale_site": "home",
+      "idle_kw": 0.08,
+      "load_kw": 0.15,
+      "idle_db": 31,
+      "load_db": 41,
+      "in_market_since": "2025-05-19",
+      "segment": "entry",
+      "category": "gaming"
+    },
+    {
+      "slot": 23,
+      "key": "rtx5050",
+      "name": "RTX 5050",
+      "vram": 8,
+      "speed": 12,
+      "parallel": 8,
+      "rent": 0,
+      "price": 9800,
+      "maintenance": 215,
+      "sale_site": "home",
+      "idle_kw": 0.07,
+      "load_kw": 0.13,
+      "idle_db": 30,
+      "load_db": 40,
+      "in_market_since": "2025-07-01",
+      "segment": "entry",
+      "category": "gaming"
+    },
+    {
+      "slot": 24,
+      "key": "rtx5060ti8",
+      "name": "RTX 5060 Ti 8GB",
+      "vram": 8,
+      "speed": 18,
+      "parallel": 10,
+      "rent": 0,
+      "price": 14900,
+      "maintenance": 290,
+      "sale_site": "home",
+      "idle_kw": 0.1,
+      "load_kw": 0.18,
+      "idle_db": 34,
+      "load_db": 45,
+      "in_market_since": "2025-04-16",
+      "segment": "entry",
+      "category": "gaming"
+    },
+    {
+      "slot": 25,
+      "key": "rtx5090d",
+      "name": "RTX 5090 D",
+      "vram": 32,
+      "speed": 31,
+      "parallel": 18,
+      "rent": 0,
+      "price": 44900,
+      "maintenance": 675,
+      "sale_site": "home",
+      "idle_kw": 0.17,
+      "load_kw": 0.58,
+      "idle_db": 41,
+      "load_db": 55,
+      "in_market_since": "2025-01-30",
+      "segment": "entry",
+      "category": "gaming"
+    },
+    {
+      "slot": 26,
+      "key": "rtx5090dv2",
+      "name": "RTX 5090 D V2",
+      "vram": 24,
+      "speed": 30,
+      "parallel": 17,
+      "rent": 0,
+      "price": 42100,
+      "maintenance": 645,
+      "sale_site": "home",
+      "idle_kw": 0.17,
+      "load_kw": 0.58,
+      "idle_db": 41,
+      "load_db": 55,
+      "in_market_since": "2025-08-15",
+      "segment": "entry",
+      "category": "gaming"
+    },
+    {
+      "slot": 27,
+      "key": "rx9070",
+      "name": "RX 9070",
+      "vram": 16,
+      "speed": 20,
+      "parallel": 12,
+      "rent": 0,
+      "price": 21900,
+      "maintenance": 350,
+      "sale_site": "home",
+      "idle_kw": 0.11,
+      "load_kw": 0.22,
+      "idle_db": 35,
+      "load_db": 46,
+      "in_market_since": "2025-03-06",
+      "segment": "entry",
+      "category": "gaming"
+    },
+    {
+      "slot": 28,
+      "key": "rx9070gre",
+      "name": "RX 9070 GRE 12GB",
+      "vram": 12,
+      "speed": 19,
+      "parallel": 11,
+      "rent": 0,
+      "price": 18700,
+      "maintenance": 325,
+      "sale_site": "home",
+      "idle_kw": 0.1,
+      "load_kw": 0.22,
+      "idle_db": 35,
+      "load_db": 46,
+      "in_market_since": "2025-05-08",
+      "segment": "entry",
+      "category": "gaming"
+    },
+    {
+      "slot": 29,
+      "key": "rx9060xt16",
+      "name": "RX 9060 XT 16GB",
+      "vram": 16,
+      "speed": 17,
+      "parallel": 11,
+      "rent": 0,
+      "price": 16200,
+      "maintenance": 300,
+      "sale_site": "home",
+      "idle_kw": 0.09,
+      "load_kw": 0.16,
+      "idle_db": 33,
+      "load_db": 43,
+      "in_market_since": "2025-06-04",
+      "segment": "entry",
+      "category": "gaming"
+    },
+    {
+      "slot": 30,
+      "key": "rx9060xt8",
+      "name": "RX 9060 XT 8GB",
+      "vram": 8,
+      "speed": 16,
+      "parallel": 9,
+      "rent": 0,
+      "price": 13300,
+      "maintenance": 270,
+      "sale_site": "home",
+      "idle_kw": 0.08,
+      "load_kw": 0.15,
+      "idle_db": 32,
+      "load_db": 42,
+      "in_market_since": "2025-06-04",
+      "segment": "entry",
+      "category": "gaming"
+    },
+    {
+      "slot": 31,
+      "key": "rx9060",
+      "name": "RX 9060 OEM",
+      "vram": 8,
+      "speed": 14,
+      "parallel": 8,
+      "rent": 0,
+      "price": 11000,
+      "maintenance": 235,
+      "sale_site": "home",
+      "idle_kw": 0.07,
+      "load_kw": 0.13,
+      "idle_db": 31,
+      "load_db": 40,
+      "in_market_since": "2025-08-05",
+      "segment": "entry",
+      "category": "gaming"
+    },
+    {
+      "slot": 32,
+      "key": "arcb50",
+      "name": "Intel Arc Pro B50",
+      "vram": 16,
+      "speed": 16,
+      "parallel": 14,
+      "rent": 0,
+      "price": 17400,
+      "maintenance": 310,
+      "sale_site": "home",
+      "idle_kw": 0.05,
+      "load_kw": 0.07,
+      "idle_db": 28,
+      "load_db": 37,
+      "in_market_since": "2025-09-05",
+      "segment": "professional",
+      "category": "workstation"
+    },
+    {
+      "slot": 33,
+      "key": "arcb60",
+      "name": "Intel Arc Pro B60",
+      "vram": 24,
+      "speed": 23,
+      "parallel": 18,
+      "rent": 0,
+      "price": 26400,
+      "maintenance": 415,
+      "sale_site": "home",
+      "idle_kw": 0.1,
+      "load_kw": 0.2,
+      "idle_db": 34,
+      "load_db": 45,
+      "in_market_since": "2025-09-05",
+      "segment": "professional",
+      "category": "workstation"
+    },
+    {
+      "slot": 34,
+      "key": "w7900d",
+      "name": "Radeon PRO W7900D",
+      "vram": 48,
+      "speed": 32,
+      "parallel": 27,
+      "rent": 0,
+      "price": 79500,
+      "maintenance": 755,
+      "sale_site": "shared",
+      "idle_kw": 0.14,
+      "load_kw": 0.3,
+      "idle_db": 37,
+      "load_db": 50,
+      "in_market_since": "2025-09-25",
+      "segment": "professional",
+      "category": "workstation"
+    },
+    {
+      "slot": 35,
+      "key": "rtxpro2000",
+      "name": "RTX PRO 2000 Blackwell",
+      "vram": 16,
+      "speed": 19,
+      "parallel": 15,
+      "rent": 0,
+      "price": 27200,
+      "maintenance": 350,
+      "sale_site": "home",
+      "idle_kw": 0.05,
+      "load_kw": 0.07,
+      "idle_db": 29,
+      "load_db": 38,
+      "in_market_since": "2025-08-11",
+      "segment": "professional",
+      "category": "workstation"
+    },
+    {
+      "slot": 36,
+      "key": "rtxpro4000",
+      "name": "RTX PRO 4000 Blackwell",
+      "vram": 24,
+      "speed": 25,
+      "parallel": 19,
+      "rent": 0,
+      "price": 48000,
+      "maintenance": 520,
+      "sale_site": "shared",
+      "idle_kw": 0.08,
+      "load_kw": 0.14,
+      "idle_db": 33,
+      "load_db": 44,
+      "in_market_since": "2025-03-18",
+      "segment": "professional",
+      "category": "workstation"
+    },
+    {
+      "slot": 37,
+      "key": "rtxpro4000sff",
+      "name": "RTX PRO 4000 SFF",
+      "vram": 24,
+      "speed": 22,
+      "parallel": 18,
+      "rent": 0,
+      "price": 52200,
+      "maintenance": 495,
+      "sale_site": "home",
+      "idle_kw": 0.05,
+      "load_kw": 0.07,
+      "idle_db": 29,
+      "load_db": 38,
+      "in_market_since": "2025-08-11",
+      "segment": "professional",
+      "category": "workstation"
+    },
+    {
+      "slot": 38,
+      "key": "rtxpro4500",
+      "name": "RTX PRO 4500 Blackwell",
+      "vram": 32,
+      "speed": 30,
+      "parallel": 24,
+      "rent": 0,
+      "price": 65400,
+      "maintenance": 620,
+      "sale_site": "shared",
+      "idle_kw": 0.1,
+      "load_kw": 0.2,
+      "idle_db": 35,
+      "load_db": 47,
+      "in_market_since": "2025-03-18",
+      "segment": "professional",
+      "category": "workstation"
+    },
+    {
+      "slot": 39,
+      "key": "rtxpro500048",
+      "name": "RTX PRO 5000 48GB",
+      "vram": 48,
+      "speed": 34,
+      "parallel": 28,
+      "rent": 0,
+      "price": 84800,
+      "maintenance": 810,
+      "sale_site": "shared",
+      "idle_kw": 0.16,
+      "load_kw": 0.3,
+      "idle_db": 38,
+      "load_db": 51,
+      "in_market_since": "2025-03-18",
+      "segment": "professional",
+      "category": "workstation"
+    },
+    {
+      "slot": 40,
+      "key": "rtxpro6000maxq",
+      "name": "RTX PRO 6000 Max-Q",
+      "vram": 96,
+      "speed": 37,
+      "parallel": 32,
+      "rent": 0,
+      "price": 141000,
+      "maintenance": 1010,
+      "sale_site": "shared",
+      "idle_kw": 0.17,
+      "load_kw": 0.3,
+      "idle_db": 38,
+      "load_db": 50,
+      "in_market_since": "2025-03-18",
+      "segment": "professional",
+      "category": "workstation"
+    },
+    {
+      "slot": 41,
+      "key": "h200",
+      "name": "H200 SXM",
+      "vram": 141,
+      "speed": 45,
+      "parallel": 39,
+      "rent": 0,
+      "price": 213000,
+      "maintenance": 1450,
+      "sale_site": "park",
+      "idle_kw": 0.27,
+      "load_kw": 0.7,
+      "idle_db": 44,
+      "load_db": 57,
+      "in_market_since": "2024-11-18",
+      "segment": "server",
+      "category": "compute"
+    },
+    {
+      "slot": 42,
+      "key": "h200nvl",
+      "name": "H200 NVL",
+      "vram": 141,
+      "speed": 43,
+      "parallel": 37,
+      "rent": 0,
+      "price": 198000,
+      "maintenance": 1370,
+      "sale_site": "park",
+      "idle_kw": 0.25,
+      "load_kw": 0.6,
+      "idle_db": 43,
+      "load_db": 56,
+      "in_market_since": "2024-11-18",
+      "segment": "server",
+      "category": "compute"
+    },
+    {
+      "slot": 43,
+      "key": "mi325x",
+      "name": "Instinct MI325X",
+      "vram": 288,
+      "speed": 51,
+      "parallel": 48,
+      "rent": 0,
+      "price": 229000,
+      "maintenance": 1640,
+      "sale_site": "park",
+      "idle_kw": 0.35,
+      "load_kw": 1.0,
+      "idle_db": 48,
+      "load_db": 60,
+      "in_market_since": "2024-10-10",
+      "segment": "server",
+      "category": "compute"
+    },
+    {
+      "slot": 44,
+      "key": "h20",
+      "name": "HGX H20",
+      "vram": 96,
+      "speed": 26,
+      "parallel": 24,
+      "rent": 0,
+      "price": 110000,
+      "maintenance": 810,
+      "sale_site": "shared",
+      "idle_kw": 0.19,
+      "load_kw": 0.4,
+      "idle_db": 39,
+      "load_db": 51,
+      "in_market_since": "2023-11-09",
+      "segment": "server",
+      "category": "compute"
+    },
+    {
+      "slot": 45,
+      "key": "l40s",
+      "name": "L40S",
+      "vram": 48,
+      "speed": 30,
+      "parallel": 23,
+      "rent": 0,
+      "price": 96800,
+      "maintenance": 780,
+      "sale_site": "shared",
+      "idle_kw": 0.16,
+      "load_kw": 0.35,
+      "idle_db": 38,
+      "load_db": 50,
+      "in_market_since": "2023-08-08",
+      "segment": "server",
+      "category": "compute"
     }
   ]
 }

@@ -1,6 +1,7 @@
 extends Control
 
 const Business = preload("res://scripts/business.gd")
+const HardwareMarket = preload("res://scripts/hardware_market.gd")
 const ModelMarket = preload("res://scripts/model_market.gd")
 const CompanyRules = preload("res://scripts/company_rules.gd")
 const CampaignStory = preload("res://scripts/campaign_story.gd")
@@ -34,9 +35,10 @@ const ZHOU_HENG := "周衡 · 托管机房值班主管"
 const CHAPTER_TITLES := ["第一章 · 家中起步", "第二章 · 扩大经营", "第三章 · 第一份长约", "第四章 · 自己的机房", "第五章 · 上市准备", "最终章 · 上市"]
 const CHAPTER_NAMES := ["第一章", "第二章", "第三章", "第四章", "第五章", "最终章"]
 const REVIEWER := "方棠 · 上市审核员"
+const HARDWARE_CATEGORIES := {"": "全部", "gaming": "游戏卡", "workstation": "工作站卡", "compute": "计算卡"}
 
 enum Tutorial { OFF, CABINET, DEVICE, ACQUISITION, ORDER, DISPATCH, ADVANCE }
-enum HardwareTab { STOCK, USED, RENT }
+enum HardwareTab { STOCK, USED, RENT, CATALOGUE }
 
 var game := Business.new()
 var selected: Dictionary = {}
@@ -1679,7 +1681,7 @@ func release_hardware(slot: int) -> void:
 	update_status(issue, "已退租 %s。" % Business.HARDWARE[slot].name)
 
 
-func show_hardware_market(tab := HardwareTab.STOCK) -> void:
+func show_hardware_market(tab := HardwareTab.STOCK, category := "") -> void:
 	if not game.historical_calendar:
 		show_classic_hardware_market()
 		return
@@ -1688,25 +1690,47 @@ func show_hardware_market(tab := HardwareTab.STOCK) -> void:
 	ledger_pair(content, "下次现货换批", renewal, INK, true)
 	var tabs := row(7)
 	content.add_child(tabs)
-	var labels := ["本季现货", "二手市场", "设备租用"]
+	var labels := ["本季现货", "二手市场", "设备租用", "型号目录"]
 	for index in range(labels.size()):
 		var choice := action(labels[index], "soft" if index == tab else "default")
 		choice.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		choice.disabled = index == tab
-		choice.pressed.connect(show_hardware_market.bind(index))
+		choice.pressed.connect(show_hardware_market.bind(index, category if index != HardwareTab.RENT else ""))
 		tabs.add_child(choice)
+	if tab != HardwareTab.RENT:
+		var filters := row(7)
+		content.add_child(filters)
+		for key in HARDWARE_CATEGORIES:
+			var filter := action(HARDWARE_CATEGORIES[key], "soft" if key == category else "plain")
+			filter.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			filter.disabled = key == category
+			filter.pressed.connect(show_hardware_market.bind(tab, key))
+			filters.add_child(filter)
 	var slots: Array[int] = []
 	for slot in range(Business.HARDWARE.size()):
-		if tab == HardwareTab.STOCK and game.stock_available(slot):
-			slots.append(slot)
-		elif tab == HardwareTab.USED and (game.used_available(slot) or game.owned[slot]):
-			slots.append(slot)
-		elif tab == HardwareTab.RENT and int(Business.HARDWARE[slot].rent) > 0:
-			slots.append(slot)
+		var card: Dictionary = Business.HARDWARE[slot]
+		if not category.is_empty() and card.category != category:
+			continue
+		match tab:
+			HardwareTab.STOCK:
+				if game.stock_available(slot):
+					slots.append(slot)
+			HardwareTab.USED:
+				if game.used_available(slot) or game.owned[slot]:
+					slots.append(slot)
+			HardwareTab.RENT:
+				if int(card.rent) > 0:
+					slots.append(slot)
+			HardwareTab.CATALOGUE:
+				slots.append(slot)
+	if tab == HardwareTab.CATALOGUE:
+		slots.sort_custom(compare_hardware_arrivals)
 	if tab == HardwareTab.USED:
 		content.add_child(paragraph("报价随当季供货调整。回收按当前二手行情和设备折旧计算。"))
 	elif tab == HardwareTab.RENT:
 		content.add_child(paragraph("租金按天记账，月末结算。"))
+	elif tab == HardwareTab.CATALOGUE:
+		content.add_child(paragraph("%d 款型号 · 首批现货为游戏内的季度到货日。" % slots.size()))
 	if slots.is_empty():
 		content.add_child(paragraph("本季暂无可交易的设备。"))
 		return
@@ -1717,6 +1741,11 @@ func show_hardware_market(tab := HardwareTab.STOCK) -> void:
 		var details := "%d GB" % card.vram
 		if tab == HardwareTab.RENT:
 			price = "%s / 天" % money(card.rent)
+		elif tab == HardwareTab.CATALOGUE:
+			price = hardware_supply_label(slot)
+			var first := HardwareMarket.first_stock_day(card.key)
+			if first > 0:
+				details += " · 首批现货 " + ModelMarket.date_label(first)
 		elif tab == HardwareTab.USED:
 			var change := game.used_quote_change(slot)
 			if change != 0:
@@ -1724,13 +1753,28 @@ func show_hardware_market(tab := HardwareTab.STOCK) -> void:
 		var site := game.purchase_site(slot)
 		if game.owned[slot]:
 			details += " · 已拥有"
-			price = "回收 " + money(game.resale_value(slot))
+			if tab != HardwareTab.CATALOGUE:
+				price = "回收 " + money(game.resale_value(slot))
 		elif game.leased[slot]:
 			details += " · 租用中"
 		elif tab != HardwareTab.RENT and game.location < site:
 			details += " · 需%s" % Business.LOCATIONS[site].name
 		var entry := gpu_market_choice(entries, slot, "%s    %s\n%s" % [card.name, price, details])
-		entry.pressed.connect(show_trade.bind(slot, tab))
+		entry.pressed.connect(show_trade.bind(slot, tab, category))
+
+
+func hardware_supply_label(slot: int) -> String:
+	if game.stock_available(slot):
+		return "本季现货"
+	if game.used_available(slot):
+		return "二手可购"
+	return "待到货"
+
+
+func compare_hardware_arrivals(first: int, second: int) -> bool:
+	var first_day := HardwareMarket.first_stock_day(Business.HARDWARE[first].key)
+	var second_day := HardwareMarket.first_stock_day(Business.HARDWARE[second].key)
+	return first < second if first_day == second_day else first_day < second_day
 
 
 func show_classic_hardware_market() -> void:
@@ -1788,7 +1832,7 @@ func add_gpu_summary(parent: VBoxContainer, slot: int, preview_size: Vector2, de
 	summary.add_child(specs)
 
 
-func show_trade(slot: int, tab := HardwareTab.STOCK) -> void:
+func show_trade(slot: int, tab := HardwareTab.STOCK, category := "") -> void:
 	var card: Dictionary = Business.HARDWARE[slot]
 	var content := open_dialog(String(card.name) + " · 设备交易", 483)
 	add_gpu_summary(content, slot, Vector2(160, 104), "%d GB 显存 · 基础裸卡吞吐 %d。所有价格和指标均为游戏数值。" % [card.vram, int(card.speed) * 5])
@@ -1811,26 +1855,33 @@ func show_trade(slot: int, tab := HardwareTab.STOCK) -> void:
 		content.add_child(sell_button)
 	else:
 		var rack_issue := game.device_rack_issue()
-		if int(card.rent) > 0:
+		var can_rent := int(card.rent) > 0
+		var in_stock := game.stock_available(slot)
+		var in_used := game.used_available(slot)
+		if can_rent:
 			ledger_pair(content, "租金 / 天", money(card.rent), MUTED)
-		if game.stock_available(slot):
+		if in_stock:
 			add_purchase_choice(content, slot, false, tab != HardwareTab.USED)
-		if game.used_available(slot):
-			add_purchase_choice(content, slot, true, tab == HardwareTab.USED or not game.stock_available(slot))
-		if not game.stock_available(slot) and not game.used_available(slot):
-			content.add_child(paragraph("本季没有这款卡的现货或二手供应。", 12, ORANGE))
-		if not game.leased[slot] and int(card.rent) > 0 and not game.finished:
+		if in_used:
+			add_purchase_choice(content, slot, true, tab == HardwareTab.USED or not in_stock)
+		if not in_stock and not in_used:
+			var first := HardwareMarket.first_stock_day(card.key)
+			var notice := "本季没有这款卡的现货或二手供应。"
+			if first > game.day:
+				notice = "首批现货预计 %s 到货。" % ModelMarket.date_label(first)
+			content.add_child(paragraph(notice, 12, ORANGE))
+		if not game.leased[slot] and can_rent and not game.finished:
 			var rental := action("先租用", "default")
 			rental.disabled = game.month_closed or not rack_issue.is_empty()
 			rental.pressed.connect(lease_hardware.bind(slot))
 			content.add_child(rental)
-		if not game.finished and not game.leased[slot] and not rack_issue.is_empty():
+		if (in_stock or in_used or can_rent) and not game.finished and not game.leased[slot] and not rack_issue.is_empty():
 			if not game.month_closed and game.racks.size() < game.rack_limit():
 				var rack_shop := action("购买机柜", "soft")
 				rack_shop.pressed.connect(show_rack_shop)
 				content.add_child(rack_shop)
 	var back := action("返回显卡市场", "plain")
-	back.pressed.connect(show_hardware_market.bind(tab))
+	back.pressed.connect(show_hardware_market.bind(tab, category))
 	content.add_child(back)
 
 

@@ -594,14 +594,20 @@ func verify_quarterly_deployment() -> void:
 
 func verify_quarterly_hardware_market() -> void:
 	var game := Business.new()
+	var categories := {}
 	for card in Business.HARDWARE:
 		var sprite := "res://assets/gpu_%s.png" % card.key
 		expect(ResourceLoader.exists(sprite, "Texture2D"), "Every market SKU has an importable sprite: %s" % card.name)
+		var first := HardwareMarket.first_stock_day(card.key)
+		expect(first > 0 and ModelMarket.date_label(first) >= card.in_market_since and HardwareMarket.stock_on(first).has(card.key), "Every catalogue model has a stock batch after its source date: %s" % card.name)
+		categories[card.category] = int(categories.get(card.category, 0)) + 1
+	expect(categories.keys().size() == 3 and categories.gaming >= 18 and categories.workstation >= 13 and categories.compute >= 15, "The market covers games, workstations and data center compute")
 	var a100 := hardware_slot("a100")
 	var h100 := hardware_slot("h100")
 	var rtx5090 := hardware_slot("rtx5090")
 	var b300 := hardware_slot("b300")
 	var mi350p := hardware_slot("mi350p")
+	var rtx5050 := hardware_slot("rtx5050")
 	expect(game.stock_available(a100) and game.stock_available(h100) and game.used_available(h100), "The January catalogue includes established cards and a used channel")
 	expect(not game.stock_available(rtx5090) and not game.used_available(rtx5090) and not game.stock_available(b300), "Future cards are unavailable at the start")
 	expect(game.purchase_rack().is_empty(), "A GPU purchase needs a physical cabinet")
@@ -613,6 +619,10 @@ func verify_quarterly_hardware_market() -> void:
 		old_snapshot[field].resize(Business.CLASSIC_CARD_COUNT)
 	var restored := Business.new()
 	expect(restored.restore_snapshot(old_snapshot) and restored.owned[a100] and restored.owned.size() == Business.HARDWARE.size(), "Old six-SKU saves retain equipment and gain the larger catalogue")
+	var first_historical_catalogue := game.snapshot()
+	for field in ["leased", "owned", "bought_on", "installed", "jobs"]:
+		first_historical_catalogue[field].resize(17)
+	expect(restored.restore_snapshot(first_historical_catalogue) and restored.owned[a100] and restored.racks.has(a100), "Earlier historical saves with 17 SKUs retain installed hardware")
 	var march31 := ModelMarket.day_from_date("2025-03-31")
 	var april1 := march31 + 1
 	game.day = march31
@@ -622,6 +632,7 @@ func verify_quarterly_hardware_market() -> void:
 	expect(not game.stock_available(rtx5090) and game.stock_available(h100), "A first-quarter inventory is stable through March 31")
 	game.day = april1
 	expect(game.stock_available(rtx5090) and not game.stock_available(h100) and game.used_available(h100), "On April 1 new stock rotates while the retired H100 can still be purchased used")
+	expect(not game.stock_available(rtx5050) and not game.used_available(rtx5050), "A catalogue entry cannot be purchased before its scheduled first batch")
 	expect(game.owned[a100] and game.device_active(a100) and game.racks.has(a100), "Stock rotation does not remove or move previously installed hardware")
 	expect(game.purchase_price(a100, true) < march_a100 and game.purchase_price(h100, true) > march_h100, "Substitute supply lowers the A100 price and scarce H100 stock raises its used quote")
 	expect(game.resale_value(a100) < march_resale, "The same market adjustment is reflected in the owned card's resale value")
@@ -640,6 +651,7 @@ func verify_quarterly_hardware_market() -> void:
 	expect(not game.used_available(rtx5090), "A newly introduced SKU does not immediately enter the used channel")
 	game.day = ModelMarket.day_from_date("2025-07-01")
 	expect(game.used_available(rtx5090), "A previously stocked card enters the used channel next quarter")
+	expect(game.stock_available(rtx5050) and not game.used_available(rtx5050), "A released new SKU becomes purchasable in its first batch")
 	game.day = ModelMarket.day_from_date("2025-10-01")
 	expect(game.stock_available(b300) and not game.stock_available(mi350p), "Only sourced contemporary high-end stock enters the autumn catalogue")
 	game.day = ModelMarket.day_from_date("2026-10-01")

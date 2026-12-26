@@ -2,6 +2,7 @@ extends RefCounted
 
 const ModelMarket = preload("res://scripts/model_market.gd")
 const CATALOGUE_PATH := "res://data/hardware_stock.json"
+const CATEGORIES := ["gaming", "workstation", "compute"]
 
 static var cards: Array[Dictionary] = []
 static var cards_by_key := {}
@@ -21,7 +22,7 @@ static func _load_catalogue(manifest: Dictionary) -> bool:
 	if not manifest.get("cards") is Array or not manifest.get("stock") is Array or not manifest.get("used_pricing") is Dictionary:
 		return false
 	for card in manifest.cards:
-		if not card is Dictionary or not card.get("key") is String or card.get("slot") != cards.size() or cards_by_key.has(card.key):
+		if not card is Dictionary or not card.get("key") is String or card.get("slot") != cards.size() or cards_by_key.has(card.key) or not card.get("category") in CATEGORIES:
 			return false
 		for field in ["vram", "speed", "parallel", "rent", "price", "maintenance", "idle_db", "load_db"]:
 			if not card.get(field) is float:
@@ -63,6 +64,11 @@ static func stock_on(day: int) -> Array:
 	if quarter >= stock.size():
 		quarter = repeat_from_quarter + (quarter - repeat_from_quarter) % (stock.size() - repeat_from_quarter)
 	return stock[quarter]
+
+
+static func first_stock_day(key: String) -> int:
+	var quarter := int(first_stock.get(key, -1))
+	return ModelMarket.month_start(3 * quarter + 1) if quarter >= 0 else 0
 
 
 static func used_available(key: String, day: int) -> bool:
