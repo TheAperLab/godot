@@ -1,0 +1,28 @@
+{
+  "stock": {
+    "issue_price_cents": [1000, 1800],
+    "nvda_weight": 0.65,
+    "late_report_bps": -250,
+    "earnings_limit_bps": 400,
+    "simulated_sector_bps": [32, -118, 64, 151, -76, -47, 86, 23, -139, 103, 49]
+  },
+  "accounting": {
+    "hire": 35000,
+    "daily": 2200,
+    "receivable_percent": 50,
+    "factoring_fee_percent": 3
+  },
+  "centers": [
+    {"id": "chengdu", "name": "成都 · 国内西南", "awareness": 55, "listed": false, "land": 180000, "build": 480000, "days": 14, "mw": 120, "income": 16000, "daily": 6500},
+    {"id": "guiyang", "name": "贵阳 · 国内西南", "awareness": 65, "listed": false, "land": 240000, "build": 720000, "days": 18, "mw": 190, "income": 23500, "daily": 9500},
+    {"id": "shanghai", "name": "上海 · 国内华东", "awareness": 75, "listed": false, "land": 430000, "build": 1100000, "days": 21, "mw": 280, "income": 34500, "daily": 14600},
+    {"id": "singapore", "name": "新加坡 · 东南亚", "awareness": 85, "listed": true, "land": 780000, "build": 1750000, "days": 28, "mw": 350, "income": 49500, "daily": 22900},
+    {"id": "frankfurt", "name": "法兰克福 · 欧洲", "awareness": 90, "listed": true, "land": 1100000, "build": 2600000, "days": 35, "mw": 540, "income": 66500, "daily": 29000}
+  ],
+  "providers": [
+    {"id": "openai", "name": "OpenAI", "prefixes": ["GPT-", "o3", "o4"], "awareness": 85, "favor": 65, "fee": 105000, "days": 9, "discount": 22},
+    {"id": "anthropic", "name": "Anthropic", "prefixes": ["Claude "], "awareness": 80, "favor": 75, "fee": 95000, "days": 8, "discount": 20},
+    {"id": "xai", "name": "xAI", "prefixes": ["Grok "], "awareness": 72, "favor": 55, "fee": 65000, "days": 5, "discount": 16},
+    {"id": "google", "name": "Google", "prefixes": ["Gemini "], "awareness": 82, "favor": 65, "fee": 90000, "days": 7, "discount": 19}
+  ]
+}

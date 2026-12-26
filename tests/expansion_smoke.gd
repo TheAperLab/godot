@@ -3,6 +3,7 @@ extends SceneTree
 const Business = preload("res://scripts/business.gd")
 const ModelMarket = preload("res://scripts/model_market.gd")
 const HardwareMarket = preload("res://scripts/hardware_market.gd")
+const CompanyRules = preload("res://scripts/company_rules.gd")
 const Store = preload("res://scripts/save_store.gd")
 var failures := 0
 
@@ -661,9 +662,81 @@ func verify_historical_campaign() -> void:
 	expect(packed.size() < Store.MAX_SAVE_BYTES and packed.size() < raw.size(), "The complete two-year operating record fits the save budget")
 	var restored := Business.new()
 	expect(restored.restore_snapshot(Store.unpack(packed).game), "The full historical ledger can be restored")
+	expect(not restored.listing_issue(0).is_empty() and restored.submit_financials().is_empty(), "A current financial filing is required for the historical IPO")
 	var listing_check := restored.listing_issue(0)
 	expect(listing_check.is_empty(), "The historical campaign remains winnable: %s %s" % [listing_check, restored.listing_metrics()])
-	expect(restored.complete_listing(0).is_empty() and restored.won(), "A qualified business can complete its historical IPO")
+	var before_ipo := restored.cash
+	expect(restored.complete_listing(0).is_empty() and restored.listed() and not restored.finished, "A qualified company can keep operating after its IPO")
+	expect(not restored.complete_listing(0).is_empty() and restored.cash == before_ipo + Business.LISTING_OFFERS[0].proceeds, "The IPO deposits funds only once")
+	verify_public_company(restored)
+
+
+func verify_public_company(game: Business) -> void:
+	var legacy := game.snapshot()
+	legacy.erase("company")
+	legacy.end_reason = "listed"
+	legacy.finished = true
+	var migrated := Business.new()
+	expect(migrated.restore_snapshot(legacy) and migrated.listed() and migrated.cash == game.cash and not migrated.finished, "An old IPO ending opens post-listing play without paying again")
+	var opening_day := int(migrated.company.listed_on)
+	var sample_day := ModelMarket.day_from_date("2025-01-03")
+	var recorded := CompanyRules.sector_quote(sample_day)
+	var replay := CompanyRules.sector_quote(opening_day + 1, opening_day)
+	expect(CompanyRules.quote_days.size() == 412 and recorded.sample_day == sample_day, "The bundled CSV can be queried by its original trading dates")
+	expect(replay.sample_day == sample_day and replay.bps == recorded.bps, "The first post-coverage session replays the first recorded NVDA return")
+	expect(CompanyRules.sector_quote(opening_day + 2, opening_day).sample_day == 0 and CompanyRules.sector_quote(opening_day + 4, opening_day).sample_day == ModelMarket.day_from_date("2025-01-06"), "The replay skips weekends without skipping a historical return")
+	var issue_price := int(migrated.company.close)
+	expect(migrated.advance_month(false).is_empty(), "The migrated IPO can reach a replay session")
+	var replayed_close := run_campaign_day(migrated)
+	var weighted_return := roundi(int(recorded.bps) * float(CompanyRules.stock.nvda_weight))
+	expect(replayed_close.sector_quote == replay and migrated.company.close == roundi(issue_price * (1.0 + weighted_return / 10_000.0)), "The applied sample and stock move are saved with the trading session")
+	var saved_quotes := CompanyRules.quotes
+	var saved_days := CompanyRules.quote_days
+	var saved_source := CompanyRules.quote_source
+	var saved_source_name := CompanyRules.quote_source_name
+	var saved_cutoff := CompanyRules.last_quote_day
+	CompanyRules.load_quotes({"source": "Smoke test fixture", "closes": [["2026-12-31", 10000.0], ["2027-01-04", 11000.0]]})
+	expect(CompanyRules.sector_quote(ModelMarket.day_from_date("2027-01-03")).bps == 0, "Missing closes between dated trading sessions do not consume later prices")
+	expect(game.advance_month(false).is_empty(), "Proceed from the IPO to January 2027")
+	game.awareness = 100
+	game.public_favor = 100
+	var site: Dictionary = CompanyRules.centers.singapore
+	var cash := game.cash
+	expect(game.invest_center("singapore").is_empty() and game.company.centers.singapore == 0 and game.cash == cash - int(site.land), "An eligible public company can buy overseas land")
+	expect(game.invest_center("singapore").is_empty() and not game.invest_center("singapore").is_empty(), "Construction is a separate investment that cannot repeat")
+	expect(game.cash == cash - int(site.land) - int(site.build) and game.forecast().center_income == 0, "No capacity is rented before the center opens")
+	var model := market_model_id("Grok 4")
+	var call := {"work": 100}
+	var base_cost := game.api_cost(call, model)
+	expect(game.negotiate_provider("xai").is_empty() and not game.negotiate_provider("xai").is_empty(), "A reputable company can negotiate an API discount once per partner")
+	expect(game.forecast().partner_fee == int(CompanyRules.providers.xai.fee) and game.api_cost(call, model) == base_cost, "Negotiation accrues its fee before the discount starts")
+	var quote_day := ModelMarket.day_from_date("2027-01-04")
+	while game.day < quote_day:
+		run_campaign_day(game)
+	var previous_price := int(game.company.close)
+	run_campaign_day(game)
+	expect(int(game.company.close) == roundi(previous_price * 1.065), "The fictional company price reacts to the dated NVDA return")
+	while game.api_cost(call, model) == base_cost and not game.finished:
+		run_campaign_day(game)
+	expect(game.api_cost(call, model) == roundi(base_cost * 0.84), "The negotiated API price applies after activation")
+	expect(game.hire_accountant().is_empty() and game.forecast().accountant_wages == int(CompanyRules.accounting.daily), "A senior accountant adds payroll and opens financing")
+	var advance := game.receivable_offer()
+	var before_advance := game.cash
+	expect(advance > 0 and game.factor_receivables().is_empty() and game.cash == before_advance + advance, "Factoring raises cash against past deliveries only once")
+	expect(not game.factor_receivables().is_empty() and game.forecast().factoring_fee > 0, "Factoring books its fee and cannot double-finance the same month")
+	var restored := Business.new()
+	expect(restored.restore_snapshot(game.snapshot()) and restored.snapshot() == game.snapshot(), "Post-IPO deals, prices, projects and factoring survive loading")
+	while not game.month_closed and not game.finished:
+		run_campaign_day(game)
+	var bill := game.monthly_bill()
+	expect(game.cash == before_advance + int(bill.net) and game.history.back().receivable_advance == advance, "Monthly receipts are reduced by the cash already advanced")
+	expect(game.company.filed_month == game.month(), "The accountant files the monthly statement automatically")
+	expect(bill.center_income > 0 and bill.center_cost > 0, "An operating center accrues regional income and costs")
+	CompanyRules.quotes = saved_quotes
+	CompanyRules.quote_days = saved_days
+	CompanyRules.quote_source = saved_source
+	CompanyRules.quote_source_name = saved_source_name
+	CompanyRules.last_quote_day = saved_cutoff
 
 
 func market_model_id(name: String) -> int:

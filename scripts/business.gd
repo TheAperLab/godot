@@ -2,6 +2,7 @@ extends RefCounted
 
 const ModelMarket = preload("res://scripts/model_market.gd")
 const HardwareMarket = preload("res://scripts/hardware_market.gd")
+const CompanyRules = preload("res://scripts/company_rules.gd")
 const STARTING_CASH := 200_000
 const DAYS_PER_MONTH := 30
 const CHAPTER_COUNT := 6
@@ -41,7 +42,15 @@ const CREDIT_LIMIT := 300_000
 const INTEREST_RATE := 0.006
 const MONTHLY_PRINCIPAL_RATE := 0.10
 const CURRENT_MODEL := -2
-const BILL_FIELDS := ["revenue", "facility_income", "long_contract_income", "review_fee", "costs", "net", "hardware", "energy", "site", "ads", "interest", "boost", "overhead", "maintenance", "wages", "kwh", "api_cost", "contract_penalty"]
+const COMPANY_BILL_FIELDS := ["center_income", "center_cost", "accountant_wages", "factoring_fee", "partner_fee"]
+const DEFAULT_COMPANY := {
+	"listed_on": 0, "close": 0, "prior_close": 0, "filed_month": 0, "accountant": false,
+	"factored_on": 0, "factored_amount": 0, "centers": {}, "providers": {},
+}
+const BILL_FIELDS := [
+	"revenue", "facility_income", "long_contract_income", "review_fee", "costs", "net", "hardware", "energy", "site", "ads", "interest", "boost", "overhead", "maintenance", "wages", "kwh", "api_cost", "contract_penalty",
+	"center_income", "center_cost", "accountant_wages", "factoring_fee", "partner_fee",
+]
 const SAVED_FIELDS := [
 	"day", "cash", "debt", "delivered", "trained", "location", "grid_reserved", "construction_days",
 	"tenant_index", "tenant_days", "tenant_total", "campaign", "price", "awareness", "public_favor",
@@ -176,6 +185,7 @@ var long_contract_slot := -1
 var long_contract_signed_day := 0
 var review_started_on := 0
 var listing_offer := -1
+var company := DEFAULT_COMPANY.duplicate(true)
 var historical_calendar := true
 var api_orders: Array[Dictionary] = []
 var contract_backup := -1
@@ -203,6 +213,7 @@ func snapshot() -> Dictionary:
 	var state := {}
 	for field in SAVED_FIELDS:
 		state[field] = get(field)
+	state["company"] = company
 	return state.duplicate(true)
 
 
@@ -251,6 +262,20 @@ func restore_snapshot(state: Dictionary) -> bool:
 			if entries.size() != leased.size():
 				return false
 		extend_fleet()
+	var saved_company: Variant = state.get("company", {})
+	if not saved_company is Dictionary:
+		return false
+	for key in DEFAULT_COMPANY:
+		var value: Variant = saved_company.get(key, DEFAULT_COMPANY[key])
+		if typeof(value) != typeof(DEFAULT_COMPANY[key]):
+			return false
+		company[key] = value.duplicate(true) if value is Dictionary else value
+	if historical_calendar and end_reason == "listed" and not state.has("company"):
+		if listing_offer < 0 or listing_offer >= LISTING_OFFERS.size() or not month_closed or cash <= 0:
+			return false
+		open_public_market()
+		end_reason = ""
+		finished = false
 	return valid_snapshot()
 
 
@@ -265,7 +290,9 @@ func valid_snapshot() -> bool:
 		return false
 	if review_started_on != 0 and (review_started_on < first_day_of_month(first_month_of_chapter(REVIEW_CHAPTER)) or review_started_on > day):
 		return false
-	if won() and (listing_offer < 0 or listing_offer >= LISTING_OFFERS.size() or month() < listing_month() or not month_closed or not review_ready() or cash <= 0):
+	if won() and (listing_offer < 0 or listing_offer >= LISTING_OFFERS.size() or month() < listing_month() or not review_ready()):
+		return false
+	if end_reason == "listed" and (historical_calendar or not month_closed or cash <= 0):
 		return false
 	if not won() and listing_offer != -1:
 		return false
@@ -278,6 +305,8 @@ func valid_snapshot() -> bool:
 		if report.get("day") != index + 1 or not report.get("completed") is int:
 			return false
 		for field in BILL_FIELDS:
+			if field in COMPANY_BILL_FIELDS and not report.has(field):
+				continue
 			if field == "long_contract_income" and index + 1 < first_day_of_month(LONG_CONTRACT_MONTH) and not report.has(field):
 				continue
 			if field == "review_fee" and index + 1 < first_day_of_month(LONG_CONTRACT_MONTH + 1) and not report.has(field):
@@ -300,7 +329,7 @@ func valid_snapshot() -> bool:
 			for name in report.client_revenue:
 				if not name is String or not report.client_revenue[name] is int or report.client_revenue[name] <= 0:
 					return false
-	if racks.size() > rack_limit() or not valid_equipment():
+	if not valid_company() or racks.size() > rack_limit() or not valid_equipment():
 		return false
 	if long_contract_signed_day == 0:
 		if long_contract_slot != -1:
@@ -359,16 +388,26 @@ func valid_equipment() -> bool:
 
 
 func net_worth() -> int:
-	var pending := 0 if month_closed else int(monthly_bill().net)
+	var pending := 0 if month_closed else int(monthly_bill().net) - current_receivable_advance()
 	return cash - debt + pending + property_value() + equipment_value() + racks.size() * RACK_PRICE
 
 
 func property_value() -> int:
-	return FACILITY_BOOK_VALUE if location == Site.OWNED else 0
+	var value := FACILITY_BOOK_VALUE if location == Site.OWNED else 0
+	for id in company.centers:
+		var site: Dictionary = CompanyRules.centers[id]
+		value += int(site.land)
+		if int(company.centers[id]) > 0:
+			value += int(site.build)
+	return value
 
 
 func won() -> bool:
-	return end_reason == "listed"
+	return end_reason == "listed" or listed()
+
+
+func listed() -> bool:
+	return company.listed_on > 0
 
 
 func bankrupt() -> bool:
@@ -439,6 +478,8 @@ func advance_month(move_to_shared: bool) -> String:
 		if not issue.is_empty():
 			return issue
 		move_to(Site.SHARED)
+	if listed() and company.filed_month < month():
+		move_share_price(int(CompanyRules.stock.late_report_bps))
 	month_closed = false
 	advance_day()
 	return ""
@@ -486,10 +527,14 @@ func listing_metrics() -> Dictionary:
 func listing_issue(index: int) -> String:
 	if index < 0 or index >= LISTING_OFFERS.size():
 		return "请选择可用的发行方案。"
+	if listed():
+		return "公司已上市。"
 	if finished or month() < listing_month() or not month_closed:
 		return "2026 年 12 月起可在月末申请发行。" if historical_calendar else "最终章的月末结算后可以申请发行。"
 	if not review_ready():
 		return "需要先完成 %d 天的上市审阅。" % REVIEW_DAYS
+	if historical_calendar and company.filed_month != month():
+		return "请先提交本期财务报表。"
 	var offer: Dictionary = LISTING_OFFERS[index]
 	var metrics := listing_metrics()
 	if int(metrics.profit) < int(offer.profit):
@@ -502,6 +547,8 @@ func listing_issue(index: int) -> String:
 		return "最大客户的营收占比过高。"
 	if construction_days > 0 or tenant_days > 0:
 		return "请先完成在建机房和分区租约。"
+	if company.centers.values().any(func(opening: int) -> bool: return opening > day):
+		return "请等在建算力中心投运后再申请发行。"
 	for job in jobs:
 		if not job.is_empty():
 			return "请先交付仍在运行的任务。"
@@ -514,9 +561,160 @@ func complete_listing(index: int) -> String:
 		return issue
 	listing_offer = index
 	cash += int(LISTING_OFFERS[index].proceeds)
-	end_reason = "listed"
-	finished = true
+	if historical_calendar:
+		open_public_market()
+	else:
+		end_reason = "listed"
+		finished = true
 	return ""
+
+
+func valid_company() -> bool:
+	if not historical_calendar:
+		return company == DEFAULT_COMPANY
+	if company.listed_on < 0 or company.listed_on > day:
+		return false
+	if listed():
+		if month_of_day(company.listed_on) < listing_month() or company.close < 1 or company.prior_close < 1:
+			return false
+		if company.listed_on != first_day_of_month(month_of_day(company.listed_on) + 1) - 1:
+			return false
+	elif company.close != 0 or company.prior_close != 0:
+		return false
+	var latest_closed := month() if month_closed else month() - 1
+	if company.filed_month < 0 or company.filed_month > latest_closed:
+		return false
+	if company.factored_on < 0 or company.factored_on > day or company.factored_amount < 0:
+		return false
+	if company.factored_on > 0 and (not company.accountant or company.factored_amount == 0):
+		return false
+	for id in company.centers:
+		if not CompanyRules.centers.has(id) or not company.centers[id] is int or company.centers[id] < 0 or company.centers[id] > day + int(CompanyRules.centers[id].days):
+			return false
+	for id in company.providers:
+		if not CompanyRules.providers.has(id) or not company.providers[id] is int or company.providers[id] <= 0 or company.providers[id] > day:
+			return false
+	return true
+
+
+func open_public_market() -> void:
+	var issue_price := int(CompanyRules.stock.issue_price_cents[listing_offer])
+	company.listed_on = day
+	company.close = issue_price
+	company.prior_close = issue_price
+	company.filed_month = month()
+
+
+func move_share_price(basis_points: int) -> void:
+	company.prior_close = company.close
+	company.close = maxi(1, roundi(company.close * (1.0 + basis_points / 10_000.0)))
+
+
+func submit_financials() -> String:
+	if not historical_calendar or finished or not month_closed or not review_ready():
+		return "完成财务审阅后，可在月末提交报表。"
+	if company.filed_month == month():
+		return "本期报表已提交。"
+	company.filed_month = month()
+	return ""
+
+
+func accountant_issue() -> String:
+	if not historical_calendar or finished or month_closed or chapter() < 4:
+		return "第四章起可在经营日聘用资深会计。"
+	if company.accountant:
+		return "资深会计已到岗。"
+	return "现金不足以支付入职费。" if cash < int(CompanyRules.accounting.hire) else ""
+
+
+func hire_accountant() -> String:
+	var issue := accountant_issue()
+	if not issue.is_empty():
+		return issue
+	cash -= int(CompanyRules.accounting.hire)
+	company.accountant = true
+	return ""
+
+
+func receivable_offer() -> int:
+	if not company.accountant or finished or month_closed or current_receivable_advance() > 0:
+		return 0
+	var bill := monthly_bill()
+	var order_income := int(bill.revenue) - int(bill.long_contract_income) - int(bill.facility_income) - int(bill.center_income)
+	return floori(order_income * float(CompanyRules.accounting.receivable_percent) / 100.0)
+
+
+func factor_receivables() -> String:
+	var amount := receivable_offer()
+	if amount <= 0:
+		return "本月暂无可保理的已交付订单。"
+	company.factored_on = day
+	company.factored_amount = amount
+	cash += amount
+	return ""
+
+
+func current_receivable_advance() -> int:
+	if company.factored_on > 0 and month_of_day(company.factored_on) == month():
+		return company.factored_amount
+	return 0
+
+
+func center_issue(id: String) -> String:
+	if not historical_calendar or finished or month_closed or chapter() < 4 or not CompanyRules.centers.has(id):
+		return "第四章起可在经营日投资新算力中心。"
+	var site: Dictionary = CompanyRules.centers[id]
+	if int(company.centers.get(id, 0)) > 0:
+		return "该项目已开工。"
+	if site.listed and not listed():
+		return "该地块向已上市公司开放。"
+	if awareness < int(site.awareness):
+		return "知名度达到 %d 后开放。" % int(site.awareness)
+	var investment := int(site.build if company.centers.has(id) else site.land)
+	return "现金不足以支付投资。" if cash <= investment else ""
+
+
+func invest_center(id: String) -> String:
+	var issue := center_issue(id)
+	if not issue.is_empty():
+		return issue
+	var site: Dictionary = CompanyRules.centers[id]
+	if company.centers.has(id):
+		cash -= int(site.build)
+		company.centers[id] = day + int(site.days)
+	else:
+		cash -= int(site.land)
+		company.centers[id] = 0
+	return ""
+
+
+func provider_issue(id: String) -> String:
+	if not historical_calendar or finished or month_closed or not CompanyRules.providers.has(id):
+		return "请在经营日安排供应商谈判。"
+	if company.providers.has(id):
+		return "已经发起谈判。"
+	var provider: Dictionary = CompanyRules.providers[id]
+	if awareness < int(provider.awareness) or public_favor < int(provider.favor):
+		return "需要知名度 %d、公众好感 %d。" % [int(provider.awareness), int(provider.favor)]
+	for model_id in ModelMarket.available_ids("api", day):
+		if CompanyRules.providers_by_model.get(model_id) == id:
+			return ""
+	return "该供应商尚未发布可用 API。"
+
+
+func negotiate_provider(id: String) -> String:
+	var issue := provider_issue(id)
+	if not issue.is_empty():
+		return issue
+	company.providers[id] = day
+	return ""
+
+
+func provider_discount(model: int) -> int:
+	var id: String = CompanyRules.providers_by_model.get(model, "")
+	if company.providers.has(id) and day >= int(company.providers[id]) + int(CompanyRules.providers[id].days):
+		return int(CompanyRules.providers[id].discount)
+	return 0
 
 
 func venue() -> Dictionary:
@@ -864,7 +1062,8 @@ func contract_outlook() -> Dictionary:
 
 
 func contract_api_unit_cost(model: int) -> int:
-	return 125 + 35 * int(ModelMarket.models[model].api.tier)
+	var base := 125 + 35 * int(ModelMarket.models[model].api.tier)
+	return roundi(base * (100 - provider_discount(model)) / 100.0)
 
 
 func set_contract_backup(model: int) -> String:
@@ -946,7 +1145,8 @@ func unassign_api(order_id: String) -> String:
 
 
 func api_cost(order: Dictionary, model: int) -> int:
-	return int(order.work) * (30 + 18 * int(ModelMarket.models[model].api.tier))
+	var cost := int(order.work) * (30 + 18 * int(ModelMarket.models[model].api.tier))
+	return roundi(cost * (100 - provider_discount(model)) / 100.0)
 
 
 func valid_api_orders() -> bool:
@@ -1347,11 +1547,15 @@ func forecast() -> Dictionary:
 	var training := 0
 	var trials := 0
 	var facility_income := 0
+	var center_income := 0
 	var risk := contract_outlook()
 	var missed := int(risk.shortage) > 0 and not bool(risk.covered)
 	var long_contract_income := LONG_CONTRACT_RATE if long_contract_active() and not missed else 0
 	var client_revenue := {}
 	var costs := {"hardware": 0, "energy": 0, "site": 0, "ads": 0, "boost": 0, "interest": 0, "overhead": 0, "maintenance": 0, "wages": 0, "review_fee": 0, "api_cost": int(risk.cost), "contract_penalty": LONG_CONTRACT_PENALTY if missed else 0}
+	for field in COMPANY_BILL_FIELDS:
+		if field != "center_income":
+			costs[field] = 0
 	var use := utilities()
 	if not finished and not awaiting_next_month():
 		facility_income = int(tenant_contract().get("daily", 0))
@@ -1390,18 +1594,34 @@ func forecast() -> Dictionary:
 		costs.overhead = OPERATING_COST
 		if day == review_started_on:
 			costs.review_fee = REVIEW_FEE
+		if company.accountant:
+			costs.accountant_wages = int(CompanyRules.accounting.daily)
+		if company.factored_on == day:
+			costs.factoring_fee = ceili(company.factored_amount * float(CompanyRules.accounting.factoring_fee_percent) / 100.0)
+		for id in company.providers:
+			if company.providers[id] == day:
+				costs.partner_fee += int(CompanyRules.providers[id].fee)
+		for id in company.centers:
+			var opening := int(company.centers[id])
+			if opening > 0 and day >= opening:
+				var center: Dictionary = CompanyRules.centers[id]
+				costs.center_cost += int(center.daily)
+				center_income += int(center.income)
+				client_revenue[center.name + " · 批发客户"] = int(center.income)
 	var total := 0
 	for cost in costs.values():
 		total += int(cost)
 	return {
-		"revenue": revenue + facility_income + long_contract_income, "facility_income": facility_income,
+		"revenue": revenue + facility_income + long_contract_income + center_income, "facility_income": facility_income,
 		"long_contract_income": long_contract_income, "costs": total, "client_revenue": client_revenue,
-		"net": revenue + facility_income + long_contract_income - total, "completed": completed, "trials": trials,
+		"net": revenue + facility_income + long_contract_income + center_income - total, "completed": completed, "trials": trials,
 		"training": training, "hardware": costs.hardware, "energy": costs.energy,
 		"site": costs.site, "ads": costs.ads, "interest": costs.interest,
 		"boost": costs.boost, "overhead": costs.overhead, "marketing": marketing_forecast(trials),
 		"maintenance": costs.maintenance, "wages": costs.wages, "review_fee": costs.review_fee,
 		"api_cost": costs.api_cost, "contract_penalty": costs.contract_penalty,
+		"center_income": center_income, "center_cost": costs.center_cost, "accountant_wages": costs.accountant_wages,
+		"factoring_fee": costs.factoring_fee, "partner_fee": costs.partner_fee,
 		"noise": use.noise, "goodwill": use.goodwill, "kwh": use.kwh,
 	}
 
@@ -1424,8 +1644,9 @@ func monthly_bill(month := 0) -> Dictionary:
 
 func month_end_cash_forecast(bill: Dictionary, today: Dictionary) -> int:
 	var fixed_cost := int(today.overhead) + int(today.site) + int(today.hardware) + int(today.maintenance) + int(today.interest) + int(CREWS[crew].wage)
+	fixed_cost += int(today.accountant_wages) + int(today.center_cost) - int(today.center_income)
 	var days_remaining := days_in_month() - day_of_month()
-	return cash + int(bill.net) + int(today.net) - days_remaining * fixed_cost - principal_due()
+	return cash + int(bill.net) + int(today.net) - days_remaining * fixed_cost - principal_due() - current_receivable_advance()
 
 
 func settle() -> Dictionary:
@@ -1474,7 +1695,10 @@ func settle() -> Dictionary:
 	history.append(report)
 	if last_of_month():
 		var bill := monthly_bill()
-		cash += int(bill.net)
+		var receivable_advance := current_receivable_advance()
+		cash += int(bill.net) - receivable_advance
+		if receivable_advance > 0:
+			report["receivable_advance"] = receivable_advance
 		var due := principal_due()
 		if due > 0:
 			var paid := clampi(cash, 0, due)
@@ -1491,6 +1715,18 @@ func settle() -> Dictionary:
 	elif location == 0 and neighbors <= EVICTION_THRESHOLD:
 		end_reason = "evicted"
 	finished = not end_reason.is_empty()
+	if not finished and month_closed and company.accountant and review_ready():
+		submit_financials()
+	if listed():
+		var quote := CompanyRules.sector_quote(day, int(company.listed_on))
+		var bps := roundi(int(quote.bps) * float(CompanyRules.stock.nvda_weight))
+		if month_closed:
+			var bill: Dictionary = report.month_bill
+			var limit := int(CompanyRules.stock.earnings_limit_bps)
+			bps += clampi(roundi(limit * int(bill.net) / float(maxi(1, int(bill.revenue)))), -limit, limit)
+		move_share_price(bps)
+		report["share_close"] = company.close
+		report["sector_quote"] = quote
 	if not finished and not month_closed:
 		advance_day()
 	return report
