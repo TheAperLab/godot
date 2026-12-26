@@ -23,6 +23,24 @@
     "deposit_annual_bps": 320,
     "deposit_amounts": [50000, 200000, 500000]
   },
+  "lending": {
+    "working": {
+      "opening_limit": 80000,
+      "maximum_limit": 900000,
+      "revenue_percent": 15,
+      "profit_percent": 35,
+      "review_months": 3,
+      "annual_bps": 1440,
+      "repayment_months": 3,
+      "draw_amounts": [50000, 120000, 250000]
+    },
+    "construction": {
+      "financed_percent": 60,
+      "first_draw_percent": 50,
+      "annual_bps": 880,
+      "installments": 12
+    }
+  },
   "centers": [
     {"id": "chengdu", "name": "成都 · 国内西南", "awareness": 55, "listed": false, "land": 180000, "build": 480000, "days": 14, "mw": 120, "income": 16000, "daily": 6500},
     {"id": "guiyang", "name": "贵阳 · 国内西南", "awareness": 65, "listed": false, "land": 240000, "build": 720000, "days": 18, "mw": 190, "income": 23500, "daily": 9500},

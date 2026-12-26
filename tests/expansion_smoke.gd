@@ -86,6 +86,7 @@ func _initialize() -> void:
 	verify_marketing()
 	verify_survival()
 	verify_bankruptcy()
+	verify_working_capital()
 	verify_campaign()
 	verify_staff_and_portfolio()
 	verify_historical_releases()
@@ -248,7 +249,11 @@ func verify_survival() -> void:
 
 func verify_bankruptcy() -> void:
 	var solvent := Business.new()
-	expect(solvent.borrow(50_000).is_empty(), "Take a loan on the historical calendar")
+	var old_loan := solvent.snapshot()
+	old_loan.erase("bank_lending")
+	old_loan.debt = 50_000
+	old_loan.cash += 50_000
+	expect(solvent.restore_snapshot(old_loan), "An older historical loan loads on its original terms")
 	while not solvent.last_of_month():
 		solvent.settle()
 	expect(solvent.cash == 250_000 and solvent.debt == 50_000 and solvent.principal_due() == 5_000, "Interest accrues without drawing cash or principal before month end")
@@ -275,6 +280,39 @@ func verify_bankruptcy() -> void:
 	var payload: Dictionary = Store.unpack(Store.pack({"game": distressed.snapshot()}))
 	expect(restored.restore_snapshot(payload.game) and restored.bankrupt() and restored.settled_loan_payment(1) == {"due": 5_000, "paid": 1_700}, "The saved ending keeps the exact principal due and paid")
 	expect(restored.settle().is_empty() and not restored.advance_month(false).is_empty() and not restored.borrow(50_000).is_empty() and restored.debt == 48_300, "A bankrupt company cannot advance or borrow after loading")
+
+
+func verify_working_capital() -> void:
+	var game := Business.new()
+	game.cash = 1_000_000
+	var cash_before := game.cash
+	var worth_before := game.net_worth()
+	expect(game.working_credit_limit() == 80_000 and game.borrow(60_000).is_empty() and not game.borrow(25_000).is_empty(), "Opening working credit honors the approved limit")
+	expect(game.cash == cash_before and game.lending.operating_funds == 60_000 and game.net_worth() == worth_before, "Working draw goes into the restricted account and offsets its liability")
+	expect(game.forecast().working_interest == 24 and game.principal_due() == 0, "Working interest starts upon actual draw and principal waits until maturity")
+	var restored := Business.new()
+	expect(restored.restore_snapshot(game.snapshot()), "Working principal and restricted account balance survive loading")
+	restored.cash = 0
+	expect(not restored.purchase_rack().is_empty(), "The company cannot use working credit for a capital purchase")
+	expect(restored.repay_working_loan(20_000).is_empty() and restored.cash == 0 and restored.lending.operating_funds == 40_000 and restored.outstanding_debt() == 40_000, "Unused working funds can be returned early without touching company cash")
+	while not game.last_of_month():
+		game.settle()
+	var forecast := game.month_end_cash_forecast(game.monthly_bill(), game.forecast())
+	var first_close := game.settle()
+	expect(first_close.working_expenses_paid == 60_000 and first_close.month_bill.working_interest == 744 and game.cash == forecast, "The working account settles operating expenses and excludes undrawn sums from interest")
+	while game.month() < 3 or not game.last_of_month():
+		if game.awaiting_next_month():
+			game.advance_month(false)
+		else:
+			game.settle()
+	var shortfall := Business.new()
+	expect(shortfall.restore_snapshot(game.snapshot()), "A credit nearing maturity loads before settlement")
+	shortfall.cash = 10_000 - int(shortfall.monthly_bill().net) - int(shortfall.forecast().net)
+	var closing := shortfall.settle()
+	expect(shortfall.bankrupt() and closing.loan_payment.working == {"due": 60_000, "paid": 10_000, "from_account": 0} and shortfall.outstanding_debt() == 50_000, "A working maturity that cannot be fully paid records the exact unpaid principal")
+	expect(restored.restore_snapshot(shortfall.snapshot()) and restored.bankrupt(), "A credit default remains visible after reloading")
+	var funded := game.settle()
+	expect(funded.loan_payment.working.paid == 60_000 and game.outstanding_debt() == 0, "A funded working loan is collected once at its maturity")
 
 
 func verify_campaign() -> void:
@@ -786,6 +824,37 @@ func verify_treasury(game: Business) -> void:
 	expect(paid.restore_snapshot(restored.snapshot()), "A paid distribution remains paid after loading")
 	run_campaign_day(paid)
 	expect(paid.cash == restored.cash and paid.treasury.funds.founder_cash == 120_000, "Loading and advancing cannot pay the same dividend twice")
+	verify_construction_lending(paid)
+
+
+func verify_construction_lending(game: Business) -> void:
+	var id := "chengdu"
+	game.awareness = 100
+	expect(not game.invest_center(id, true).is_empty() and game.invest_center(id).is_empty(), "The land must be bought with company cash before construction financing")
+	var cash_before := game.cash
+	var value_before := game.property_value()
+	var principal := game.construction_credit(id)
+	expect(game.invest_center(id, true).is_empty() and not game.invest_center(id, true).is_empty(), "A single loan is approved against the project once")
+	var loan: Dictionary = game.lending.projects[id]
+	var start_drawn := int(loan.drawn)
+	var own_funds := int(CompanyRules.centers[id].build) - principal
+	expect(principal == 288_000 and start_drawn == 144_000 and game.cash == cash_before - own_funds, "The player pays 40 percent and the bank pays the contractor directly in stages")
+	expect(game.property_value() == value_before + own_funds + start_drawn and game.forecast().construction_interest == 35 and game.principal_due() == 0, "Work in progress includes amounts actually paid and accrues interest on the first draw only")
+	var restored := Business.new()
+	expect(restored.restore_snapshot(game.snapshot()) and restored.lending.projects[id] == loan, "Funded construction and its tranche dates survive loading")
+	while restored.day < int(loan.second_draw_on):
+		run_campaign_day(restored)
+	expect(restored.cash == cash_before - own_funds and restored.lending.construction_balance() == principal, "The second draw pays only the contractor and does not increase unrestricted cash")
+	expect(restored.forecast().construction_interest == 70 and restored.property_value() == value_before + int(CompanyRules.centers[id].build), "Both actual draws accrue interest and are capitalized")
+	while restored.month() < int(loan.first_due_month) or not restored.month_closed:
+		if restored.awaiting_next_month():
+			expect(restored.settled_loan_payment(restored.month()).is_empty(), "No project principal is charged before the scheduled operating month")
+			restored.advance_month(false)
+		else:
+			run_campaign_day(restored)
+	var payment := restored.settled_loan_payment(restored.month())
+	expect(payment.construction == {"due": 24_000, "paid": 24_000} and restored.outstanding_debt() == principal - 24_000, "Project principal is collected on the first operating installment date")
+	expect(restored.restore_snapshot(restored.snapshot()) and restored.settle().is_empty(), "Reloading a paid project installment cannot duplicate it")
 
 
 func market_model_id(name: String) -> int:

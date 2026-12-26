@@ -4,6 +4,7 @@ const ModelMarket = preload("res://scripts/model_market.gd")
 const HardwareMarket = preload("res://scripts/hardware_market.gd")
 const CompanyRules = preload("res://scripts/company_rules.gd")
 const CorporateTreasury = preload("res://scripts/corporate_treasury.gd")
+const BankLending = preload("res://scripts/bank_lending.gd")
 const STARTING_CASH := 200_000
 const DAYS_PER_MONTH := 30
 const CHAPTER_COUNT := 6
@@ -44,6 +45,7 @@ const INTEREST_RATE := 0.006
 const MONTHLY_PRINCIPAL_RATE := 0.10
 const CURRENT_MODEL := -2
 const COMPANY_BILL_FIELDS := ["center_income", "center_cost", "accountant_wages", "factoring_fee", "partner_fee"]
+const BANK_BILL_FIELDS := ["working_interest", "construction_interest"]
 const DEFAULT_COMPANY := {
 	"listed_on": 0, "close": 0, "prior_close": 0, "filed_month": 0, "accountant": false,
 	"factored_on": 0, "factored_amount": 0, "centers": {}, "providers": {},
@@ -51,6 +53,7 @@ const DEFAULT_COMPANY := {
 const BILL_FIELDS := [
 	"revenue", "facility_income", "long_contract_income", "review_fee", "costs", "net", "hardware", "energy", "site", "ads", "interest", "boost", "overhead", "maintenance", "wages", "kwh", "api_cost", "contract_penalty",
 	"center_income", "center_cost", "accountant_wages", "factoring_fee", "partner_fee",
+	"working_interest", "construction_interest",
 ]
 const SAVED_FIELDS := [
 	"day", "cash", "debt", "delivered", "trained", "location", "grid_reserved", "construction_days",
@@ -188,6 +191,7 @@ var review_started_on := 0
 var listing_offer := -1
 var company := DEFAULT_COMPANY.duplicate(true)
 var treasury := CorporateTreasury.new()
+var lending := BankLending.new()
 var historical_calendar := true
 var api_orders: Array[Dictionary] = []
 var contract_backup := -1
@@ -217,6 +221,7 @@ func snapshot() -> Dictionary:
 		state[field] = get(field)
 	state["company"] = company
 	state["treasury"] = treasury.snapshot()
+	state["bank_lending"] = lending.snapshot()
 	return state.duplicate(true)
 
 
@@ -281,6 +286,12 @@ func restore_snapshot(state: Dictionary) -> bool:
 		finished = false
 	if not valid_snapshot():
 		return false
+	lending = BankLending.new()
+	if state.has("bank_lending"):
+		if not state.bank_lending is Dictionary or not lending.restore(state.bank_lending, day, month(), company.centers):
+			return false
+		if not historical_calendar and (not lending.working.is_empty() or not lending.projects.is_empty()):
+			return false
 	if state.has("treasury"):
 		return state.treasury is Dictionary and treasury.restore(state.treasury, day, listed())
 	if historical_calendar:
@@ -314,7 +325,7 @@ func valid_snapshot() -> bool:
 		if report.get("day") != index + 1 or not report.get("completed") is int:
 			return false
 		for field in BILL_FIELDS:
-			if field in COMPANY_BILL_FIELDS and not report.has(field):
+			if (field in COMPANY_BILL_FIELDS or field in BANK_BILL_FIELDS) and not report.has(field):
 				continue
 			if field == "long_contract_income" and index + 1 < first_day_of_month(LONG_CONTRACT_MONTH) and not report.has(field):
 				continue
@@ -332,6 +343,17 @@ func valid_snapshot() -> bool:
 				return false
 			if payment.paid < payment.due and (not bankrupt() or index + 1 != day):
 				return false
+			if payment.has("working"):
+				var due := 0
+				var paid := 0
+				for key in ["working", "construction", "legacy"]:
+					var entry: Variant = payment.get(key)
+					if not entry is Dictionary or not entry.get("due") is int or not entry.get("paid") is int or entry.due < 0 or entry.paid < 0 or entry.paid > entry.due:
+						return false
+					due += int(entry.due)
+					paid += int(entry.paid)
+				if due != payment.due or paid != payment.paid or not payment.working.get("from_account") is int or payment.working.from_account < 0 or payment.working.from_account > payment.working.paid:
+					return false
 		if index + 1 >= first_day_of_month(LONG_CONTRACT_MONTH + 1):
 			if not report.get("client_revenue") is Dictionary:
 				return false
@@ -398,7 +420,7 @@ func valid_equipment() -> bool:
 
 func net_worth() -> int:
 	var pending := 0 if month_closed else int(monthly_bill().net) - current_receivable_advance()
-	return spendable_cash() - debt + pending + int(treasury.funds.deposit.get("principal", 0)) + property_value() + equipment_value() + racks.size() * RACK_PRICE
+	return spendable_cash() + lending.operating_funds - outstanding_debt() + pending + int(treasury.funds.deposit.get("principal", 0)) + property_value() + equipment_value() + racks.size() * RACK_PRICE
 
 
 func property_value() -> int:
@@ -407,7 +429,8 @@ func property_value() -> int:
 		var site: Dictionary = CompanyRules.centers[id]
 		value += int(site.land)
 		if int(company.centers[id]) > 0:
-			value += int(site.build)
+			var financing: Dictionary = lending.projects.get(id, {})
+			value += int(site.build) - int(financing.get("total", 0)) + int(financing.get("drawn", 0))
 	return value
 
 
@@ -528,7 +551,7 @@ func listing_metrics() -> Dictionary:
 			largest = int(clients[name])
 			dominant_client = name
 	return {
-		"profit": profit, "net_cash": cash - debt, "clients": clients.size(), "deliveries": deliveries,
+		"profit": profit, "net_cash": cash - outstanding_debt(), "clients": clients.size(), "deliveries": deliveries,
 		"concentration": ceili(100.0 * largest / revenue) if revenue > 0 else 100, "dominant_client": dominant_client,
 	}
 
@@ -548,7 +571,7 @@ func listing_issue(index: int) -> String:
 	var metrics := listing_metrics()
 	if int(metrics.profit) < int(offer.profit):
 		return "最近两个月的经营利润不足。"
-	if int(metrics.net_cash) < int(offer.cash) or 2 * debt > cash:
+	if int(metrics.net_cash) < int(offer.cash) or 2 * outstanding_debt() > cash:
 		return "扣除贷款后的现金不足，或贷款余额超过现金的一半。"
 	if int(metrics.deliveries) < LISTING_DELIVERIES or int(metrics.clients) < LISTING_CLIENTS:
 		return "近期交付量或付费客户数不足。"
@@ -640,7 +663,7 @@ func spendable_cash() -> int:
 
 
 func operating_cash_reserve() -> int:
-	var fixed := OPERATING_COST + int(venue().rent) + rent_total() + int(CREWS[crew].wage) + ceili(debt * INTEREST_RATE)
+	var fixed := OPERATING_COST + int(venue().rent) + rent_total() + int(CREWS[crew].wage) + total_daily_interest()
 	if company.accountant:
 		fixed += int(CompanyRules.accounting.daily)
 	for slot in range(owned.size()):
@@ -651,7 +674,7 @@ func operating_cash_reserve() -> int:
 		if opens_on > 0 and opens_on <= day + int(CompanyRules.treasury.cash_reserve_days):
 			fixed += int(CompanyRules.centers[id].daily)
 	var booked_shortfall := 0 if month_closed else maxi(0, current_receivable_advance() - int(monthly_bill().net))
-	return fixed * int(CompanyRules.treasury.cash_reserve_days) + booked_shortfall + principal_due()
+	return fixed * int(CompanyRules.treasury.cash_reserve_days) + booked_shortfall + principal_due(last_closed_period() + 1)
 
 
 func dividend_limit() -> int:
@@ -689,7 +712,7 @@ func next_business_day(from_day: int) -> int:
 
 
 func available_treasury_cash() -> int:
-	var remaining_principal := maxi(0, debt - principal_due())
+	var remaining_principal := maxi(0, outstanding_debt() - principal_due(last_closed_period() + 1))
 	return maxi(0, spendable_cash() - operating_cash_reserve() - remaining_principal)
 
 
@@ -791,7 +814,7 @@ func current_receivable_advance() -> int:
 	return 0
 
 
-func center_issue(id: String) -> String:
+func center_issue(id: String, financed := false) -> String:
 	if not historical_calendar or finished or month_closed or chapter() < 4 or not CompanyRules.centers.has(id):
 		return "第四章起可在经营日投资新算力中心。"
 	var site: Dictionary = CompanyRules.centers[id]
@@ -802,17 +825,35 @@ func center_issue(id: String) -> String:
 	if awareness < int(site.awareness):
 		return "知名度达到 %d 后开放。" % int(site.awareness)
 	var investment := int(site.build if company.centers.has(id) else site.land)
+	if financed:
+		if not company.centers.has(id):
+			return "请先用自有现金购地，再申请建设贷。"
+		if last_closed_period() < 2 or int(monthly_bill(last_closed_period()).net) + int(monthly_bill(last_closed_period() - 1).net) <= 0:
+			return "建设贷要求最近两期已结算的经营净额合计为正。"
+		investment -= construction_credit(id)
 	return "现金不足以支付投资。" if spendable_cash() <= investment else ""
 
 
-func invest_center(id: String) -> String:
-	var issue := center_issue(id)
+func construction_credit(id: String) -> int:
+	return floori(int(CompanyRules.centers[id].build) * float(CompanyRules.lending.construction.financed_percent) / 100.0)
+
+
+func invest_center(id: String, financed := false) -> String:
+	var issue := center_issue(id, financed)
 	if not issue.is_empty():
 		return issue
 	var site: Dictionary = CompanyRules.centers[id]
 	if company.centers.has(id):
-		cash -= int(site.build)
 		company.centers[id] = day + int(site.days)
+		var credit := 0
+		if financed:
+			credit = construction_credit(id)
+			var terms: Dictionary = CompanyRules.lending.construction
+			var first_draw := ceili(credit * float(terms.first_draw_percent) / 100.0)
+			var midpoint := day + ceili(int(site.days) / 2.0)
+			var first_due := month_of_day(int(company.centers[id])) + 1
+			lending.fund_construction(id, credit, first_draw, midpoint, first_due, int(terms.annual_bps), int(terms.installments))
+		cash -= int(site.build) - credit
 	else:
 		cash -= int(site.land)
 		company.centers[id] = 0
@@ -1079,11 +1120,44 @@ func sign_tenant(index: int) -> String:
 	return ""
 
 
-func borrow(amount: int) -> String:
+func last_closed_period() -> int:
+	return month() if month_closed else month() - 1
+
+
+func working_credit_limit() -> int:
+	var terms: Dictionary = CompanyRules.lending.working
+	var latest := last_closed_period()
+	var periods := mini(int(terms.review_months), latest)
+	var revenue := 0
+	var profit := 0
+	for period in range(latest - periods + 1, latest + 1):
+		var bill := monthly_bill(period)
+		revenue += int(bill.revenue)
+		profit += int(bill.net)
+	var performance := (revenue * int(terms.revenue_percent) + maxi(0, profit) * int(terms.profit_percent)) / (100.0 * maxi(1, periods))
+	var limit := mini(int(terms.maximum_limit), int(terms.opening_limit) + floori(performance))
+	var factored := 0 if month_closed else current_receivable_advance()
+	return maxi(0, limit - factored - legacy_principal_due() - lending.construction_due(month()))
+
+
+func borrow_issue(amount: int) -> String:
 	if finished or month_closed or amount <= 0:
 		return "当前无法借款。"
+	if historical_calendar:
+		return "超出当前流动资金授信额度。" if amount + lending.working_balance() > working_credit_limit() else ""
 	if debt + amount > CREDIT_LIMIT:
 		return "贷款余额将超过授信上限。"
+	return ""
+
+
+func borrow(amount: int) -> String:
+	var issue := borrow_issue(amount)
+	if not issue.is_empty():
+		return issue
+	if historical_calendar:
+		var terms: Dictionary = CompanyRules.lending.working
+		lending.draw_working(amount, int(terms.annual_bps), month() + int(terms.repayment_months) - 1)
+		return ""
 	cash += amount
 	debt += amount
 	return ""
@@ -1100,8 +1174,66 @@ func repay(amount: int) -> String:
 	return ""
 
 
-func principal_due() -> int:
+func repay_working_loan(amount: int) -> String:
+	if finished or month_closed or amount <= 0 or amount > lending.working_balance():
+		return "当前无法偿还这笔周转贷。"
+	if spendable_cash() < maxi(0, amount - lending.operating_funds):
+		return "可用现金不足以还款。"
+	cash -= lending.repay_working(amount)
+	return ""
+
+
+func repay_construction_loan(id: String, amount: int) -> String:
+	var loan: Dictionary = lending.projects.get(id, {})
+	if finished or month_closed or loan.is_empty() or day < int(company.centers[id]) or amount <= 0 or amount > int(loan.balance):
+		return "投运后可提前偿还建设贷。"
+	if spendable_cash() < amount:
+		return "可用现金不足以还款。"
+	cash -= amount
+	loan.balance -= amount
+	return ""
+
+
+func outstanding_debt() -> int:
+	return debt + lending.working_balance() + lending.construction_balance()
+
+
+func total_daily_interest() -> int:
+	return ceili(debt * INTEREST_RATE) + lending.daily_interest(lending.working) + lending.daily_interest(lending.projects.values())
+
+
+func legacy_principal_due() -> int:
 	return ceili(debt * MONTHLY_PRINCIPAL_RATE) if historical_calendar else 0
+
+
+func principal_due(period := 0) -> int:
+	if period == 0:
+		period = month()
+	return legacy_principal_due() + lending.working_due(period) + lending.construction_due(period)
+
+
+func settle_principal() -> Dictionary:
+	var period := month()
+	var working_due := lending.working_due(period)
+	var project_due := lending.construction_due(period)
+	var legacy_due := legacy_principal_due()
+	var due := working_due + project_due + legacy_due
+	if due == 0:
+		return {}
+	var working_paid := mini(working_due, lending.operating_funds + maxi(0, spendable_cash()))
+	var working_cash := lending.repay_working(working_paid)
+	cash -= working_cash
+	var legacy_paid := mini(legacy_due, maxi(0, spendable_cash()))
+	cash -= legacy_paid
+	debt -= legacy_paid
+	var project_paid := lending.repay_due_construction(period, maxi(0, spendable_cash()))
+	cash -= project_paid
+	var result := {"due": due, "paid": working_paid + legacy_paid + project_paid}
+	if working_due > 0 or project_due > 0:
+		result["working"] = {"due": working_due, "paid": working_paid, "from_account": working_paid - working_cash}
+		result["construction"] = {"due": project_due, "paid": project_paid}
+		result["legacy"] = {"due": legacy_due, "paid": legacy_paid}
+	return result
 
 
 func settled_loan_payment(period: int) -> Dictionary:
@@ -1684,6 +1816,8 @@ func forecast() -> Dictionary:
 	var long_contract_income := LONG_CONTRACT_RATE if long_contract_active() and not missed else 0
 	var client_revenue := {}
 	var costs := {"hardware": 0, "energy": 0, "site": 0, "ads": 0, "boost": 0, "interest": 0, "overhead": 0, "maintenance": 0, "wages": 0, "review_fee": 0, "api_cost": int(risk.cost), "contract_penalty": LONG_CONTRACT_PENALTY if missed else 0}
+	var working_interest := 0
+	var construction_interest := 0
 	for field in COMPANY_BILL_FIELDS:
 		if field != "center_income":
 			costs[field] = 0
@@ -1721,7 +1855,9 @@ func forecast() -> Dictionary:
 		costs.site = venue().rent
 		costs.ads = CAMPAIGNS[campaign].cost
 		costs.boost = BOOST_COST if boosting else 0
-		costs.interest = ceili(debt * INTEREST_RATE)
+		working_interest = lending.daily_interest(lending.working)
+		construction_interest = lending.daily_interest(lending.projects.values())
+		costs.interest = ceili(debt * INTEREST_RATE) + working_interest + construction_interest
 		costs.overhead = OPERATING_COST
 		if day == review_started_on:
 			costs.review_fee = REVIEW_FEE
@@ -1749,6 +1885,7 @@ func forecast() -> Dictionary:
 		"training": training, "hardware": costs.hardware, "energy": costs.energy,
 		"site": costs.site, "ads": costs.ads, "interest": costs.interest,
 		"boost": costs.boost, "overhead": costs.overhead, "marketing": marketing_forecast(trials),
+		"working_interest": working_interest, "construction_interest": construction_interest,
 		"maintenance": costs.maintenance, "wages": costs.wages, "review_fee": costs.review_fee,
 		"api_cost": costs.api_cost, "contract_penalty": costs.contract_penalty,
 		"center_income": center_income, "center_cost": costs.center_cost, "accountant_wages": costs.accountant_wages,
@@ -1781,7 +1918,18 @@ func month_end_cash_forecast(bill: Dictionary, today: Dictionary) -> int:
 	var returned := 0
 	if not deposit.is_empty() and int(deposit.matures_on) <= day + days_remaining:
 		returned = int(deposit.principal) + int(deposit.interest)
-	return spendable_cash() + returned + int(bill.net) + int(today.net) - days_remaining * fixed_cost - principal_due() - current_receivable_advance()
+	var eligible_fixed := fixed_cost - int(today.interest) + int(today.center_income)
+	var eligible := eligible_working_expenses(bill) + eligible_working_expenses(today) + eligible_fixed * days_remaining
+	var covered := mini(lending.operating_funds, eligible)
+	var returned_principal := mini(lending.working_due(month()), lending.operating_funds - covered)
+	return spendable_cash() + returned + int(bill.net) + int(today.net) - days_remaining * fixed_cost - principal_due() - current_receivable_advance() + covered + returned_principal
+
+
+func eligible_working_expenses(bill: Dictionary) -> int:
+	var result := 0
+	for field in ["hardware", "maintenance", "energy", "site", "overhead", "wages", "accountant_wages", "ads", "api_cost", "center_cost"]:
+		result += int(bill[field])
+	return result
 
 
 func settle() -> Dictionary:
@@ -1828,26 +1976,28 @@ func settle() -> Dictionary:
 	ad_pressure = int(report.marketing.pressure)
 	neighbors = clampi(neighbors + int(report.goodwill), 0, 100)
 	history.append(report)
+	var payment := {}
 	if last_of_month():
 		var bill := monthly_bill()
 		if historical_calendar:
 			treasury.register_earnings(int(bill.net) + int(treasury_flows(month()).deposit_interest))
 		var receivable_advance := current_receivable_advance()
-		cash += int(bill.net) - receivable_advance
+		var covered := mini(lending.operating_funds, eligible_working_expenses(bill))
+		lending.operating_funds -= covered
+		cash += int(bill.net) - receivable_advance + covered
+		if covered > 0:
+			report["working_expenses_paid"] = covered
 		if receivable_advance > 0:
 			report["receivable_advance"] = receivable_advance
-		var due := principal_due()
-		if due > 0:
-			var paid := clampi(cash, 0, due)
-			cash -= paid
-			debt -= paid
-			report["loan_payment"] = {"due": due, "paid": paid}
+		payment = settle_principal()
+		if not payment.is_empty():
+			report["loan_payment"] = payment
 		month_closed = true
 		report["month_bill"] = bill
 	campaign = 0
 	boosting = false
 	trial_offered = false
-	if month_closed and cash <= 0:
+	if month_closed and (spendable_cash() <= 0 or int(payment.get("paid", 0)) < int(payment.get("due", 0))):
 		end_reason = "insolvent"
 	elif location == 0 and neighbors <= EVICTION_THRESHOLD:
 		end_reason = "evicted"
@@ -1872,6 +2022,7 @@ func settle() -> Dictionary:
 func advance_day() -> void:
 	day += 1
 	advance_treasury()
+	lending.draw_on_progress(day)
 	crew_wages = int(CREWS[crew].wage)
 	crew_dispatched = 0
 	if construction_days > 0:

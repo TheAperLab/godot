@@ -716,6 +716,8 @@ func show_ledger() -> void:
 		content.add_child(words("已统一结算" if game.month_closed else "经营提前结束 · 账单未结算", 12, MUTED))
 	else:
 		ledger_pair(content, "本月已累计净额", signed_money(bill.net), delta_color(bill.net), true)
+		if game.lending.operating_funds > 0:
+			ledger_pair(content, "周转专户余额", money(game.lending.operating_funds), GREEN)
 		var principal := game.principal_due()
 		if principal > 0:
 			ledger_pair(content, "月末应还本金", money(principal), ORANGE)
@@ -803,7 +805,6 @@ func add_bill_rows(ledger: VBoxContainer, bill: Dictionary) -> void:
 		["场地费用", bill.site],
 		["广告投放", bill.ads],
 		["固定运营费", bill.overhead],
-		["贷款利息", bill.interest],
 	]:
 		var expense := int(line[1])
 		ledger_pair(ledger, line[0], signed_money(-expense), ORANGE if expense else MUTED)
@@ -820,12 +821,25 @@ func add_bill_rows(ledger: VBoxContainer, bill: Dictionary) -> void:
 	for expense in [["算力中心运营费", bill.center_cost], ["会计薪资", bill.accountant_wages], ["应收款保理费", bill.factoring_fee], ["供应商谈判费", bill.partner_fee]]:
 		if int(expense[1]) > 0:
 			ledger_pair(ledger, expense[0], signed_money(-int(expense[1])), ORANGE)
+	var legacy_interest := int(bill.interest) - int(bill.working_interest) - int(bill.construction_interest)
+	for line in [["流动资金贷利息", bill.working_interest], ["建设贷利息", bill.construction_interest], ["原贷款利息", legacy_interest]]:
+		if int(line[1]) > 0:
+			ledger_pair(ledger, line[0], signed_money(-int(line[1])), ORANGE)
 	ledger.add_child(horizontal_rule())
 	ledger_pair(ledger, "净额", signed_money(bill.net), delta_color(bill.net), true)
 
 
 func add_loan_payment_rows(content: VBoxContainer, payment: Dictionary) -> void:
 	if payment.is_empty():
+		return
+	if payment.has("working"):
+		for line in [["流动资金贷还本", payment.working], ["建设贷还本", payment.construction], ["原贷款还本", payment.legacy]]:
+			var item: Dictionary = line[1]
+			if item.due > 0:
+				ledger_pair(content, line[0], "%s / 应还 %s" % [money(item.paid), money(item.due)], ORANGE if item.paid < item.due else INK)
+		var from_account := int(payment.working.from_account)
+		if from_account > 0:
+			ledger_pair(content, "其中周转专户归还本金", money(from_account), MUTED)
 		return
 	ledger_pair(content, "月末应还本金", money(payment.due), INK)
 	ledger_pair(content, "月末已还本金", money(payment.paid), ORANGE if payment.paid < payment.due else INK)
@@ -1302,7 +1316,7 @@ func show_listing(selected_offer := 0) -> void:
 	content.add_child(paragraph("业绩取最近两期已结算月份，从第四个月起计算。"))
 	add_listing_metric(content, "经营净额", money(metrics.profit), money(plan.profit), int(metrics.profit) >= int(plan.profit))
 	add_listing_metric(content, "扣除贷款后的现金", money(metrics.net_cash), money(plan.cash), int(metrics.net_cash) >= int(plan.cash))
-	add_listing_metric(content, "贷款余额", money(game.debt), "现金的一半", 2 * game.debt <= game.cash, "≤")
+	add_listing_metric(content, "贷款余额", money(game.outstanding_debt()), "现金的一半", 2 * game.outstanding_debt() <= game.cash, "≤")
 	add_listing_metric(content, "交付订单", "%d 单" % metrics.deliveries, "%d 单" % Business.LISTING_DELIVERIES, int(metrics.deliveries) >= Business.LISTING_DELIVERIES)
 	add_listing_metric(content, "付费客户", "%d 位" % metrics.clients, "%d 位" % Business.LISTING_CLIENTS, int(metrics.clients) >= Business.LISTING_CLIENTS)
 	var limit := int(plan.concentration)
@@ -1947,6 +1961,10 @@ func show_compute_centers() -> void:
 		if open_on > 0:
 			var status := "已投运" if game.day >= open_on else "建设中 · %s 投运" % ModelMarket.date_label(open_on)
 			entries.add_child(paragraph(status + " · 每天收入 %s，运营费 %s" % [money(site.income), money(site.daily)], 12, GREEN))
+			if game.lending.projects.has(id):
+				var finance := action("查看建设贷", "default")
+				finance.pressed.connect(show_construction_loan.bind(id))
+				entries.add_child(finance)
 		else:
 			var label := "购地 %s" % money(site.land) if open_on < 0 else "开工 %s" % money(site.build)
 			var action_button := action(label, "default")
@@ -1954,6 +1972,10 @@ func show_compute_centers() -> void:
 			action_button.disabled = not issue.is_empty()
 			action_button.pressed.connect(apply_center_investment.bind(id))
 			entries.add_child(action_button)
+			if open_on == 0:
+				var finance := action("查看贷款开工方案", "default")
+				finance.pressed.connect(show_construction_loan.bind(id))
+				entries.add_child(finance)
 			var details := "建设 %s · 工期 %d 天 · 投运后每天净收入 %s" % [money(site.build), int(site.days), money(int(site.income) - int(site.daily))]
 			entries.add_child(paragraph(details, 12, MUTED))
 			if not issue.is_empty():
@@ -2036,10 +2058,35 @@ func apply_tenant(index: int) -> void:
 
 
 func show_bank() -> void:
+	if game.historical_calendar:
+		var summary := open_dialog("银行贷款", 520)
+		ledger_pair(summary, "贷款余额合计", money(game.outstanding_debt()), INK, true)
+		ledger_pair(summary, "本月应还本金", money(game.principal_due()), ORANGE)
+		ledger_pair(summary, "预计今日利息", money(game.total_daily_interest()), INK)
+		var working := action("流动资金贷款", "primary")
+		working.pressed.connect(show_working_loan)
+		summary.add_child(working)
+		var projects := action("算力中心建设贷", "default")
+		projects.pressed.connect(show_project_loans)
+		summary.add_child(projects)
+		if game.debt > 0:
+			summary.add_child(horizontal_rule())
+			ledger_pair(summary, "原贷款余额", money(game.debt), INK)
+			summary.add_child(paragraph("原贷款沿用日利率 %.1f%%，每月底按余额偿还 %d%% 的本金。" % [Business.INTEREST_RATE * 100.0, roundi(Business.MONTHLY_PRINCIPAL_RATE * 100.0)], 12))
+			var choices := row(6)
+			summary.add_child(choices)
+			var amounts: Array[int] = [game.debt]
+			if game.debt > 25_000:
+				amounts.push_front(25_000)
+			for amount in amounts:
+				var label := "结清原贷款 " if amount == game.debt else "部分还款 "
+				var repay := action(label + money(amount), "default")
+				repay.disabled = game.finished or game.month_closed or game.spendable_cash() < amount
+				repay.pressed.connect(apply_loan.bind(false, amount))
+				choices.add_child(repay)
+		return
 	var content := open_dialog("银行贷款", 504)
 	content.add_child(paragraph("每晚按未偿贷款计息，日利率 %.1f%%。净资产计入机房价值和显卡卖价，再扣除贷款本金。" % [Business.INTEREST_RATE * 100.0]))
-	if game.historical_calendar:
-		content.add_child(paragraph("月末统一结息，并偿还当时剩余本金的 %d%%。结算后没有可用现金，公司将破产。" % roundi(Business.MONTHLY_PRINCIPAL_RATE * 100.0)))
 	ledger_pair(content, "当前贷款", money(game.debt), INK, true)
 	ledger_pair(content, "剩余授信", money(Business.CREDIT_LIMIT - game.debt), GREEN)
 	var principal := game.principal_due()
@@ -2054,7 +2101,7 @@ func show_bank() -> void:
 	for amount in [50_000, 120_000, 250_000]:
 		var button := action("借 " + money(amount), "default")
 		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		button.disabled = game.finished or game.debt + amount > Business.CREDIT_LIMIT
+		button.disabled = not game.borrow_issue(amount).is_empty()
 		button.pressed.connect(apply_loan.bind(true, amount))
 		offers.add_child(button)
 	if game.debt > 0:
@@ -2068,6 +2115,124 @@ func show_bank() -> void:
 			button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 			button.pressed.connect(apply_loan.bind(false, amount))
 			repayments.add_child(button)
+
+
+func show_working_loan() -> void:
+	var content := open_dialog("流动资金贷款", 574)
+	var terms: Dictionary = CompanyRules.lending.working
+	var unsettled := game.lending.working_balance()
+	var limit := game.working_credit_limit()
+	ledger_pair(content, "本期授信", money(limit), INK, true)
+	ledger_pair(content, "周转贷余额", money(unsettled), INK)
+	ledger_pair(content, "周转专户余额", money(game.lending.operating_funds), GREEN)
+	content.add_child(paragraph("授信依据近 %d 期经营表现和已占用资金核定。提款进入专户，月结时用于工资、电费、设备租金等经营支出。" % int(terms.review_months)))
+	content.add_child(paragraph("新提款年利率 %.2f%%，按实际借款天数计息，第 %d 次月结时偿还本金。" % [float(terms.annual_bps) / 100.0, int(terms.repayment_months)]))
+	var choices := row(6)
+	content.add_child(choices)
+	for option in terms.draw_amounts:
+		var amount := int(option)
+		var draw := action("提款 " + money(amount), "default")
+		var issue := game.borrow_issue(amount)
+		draw.disabled = not issue.is_empty()
+		draw.tooltip_text = issue
+		draw.pressed.connect(apply_loan.bind(true, amount))
+		choices.add_child(draw)
+	var available := maxi(0, limit - unsettled)
+	if available > 0 and not terms.draw_amounts.has(float(available)):
+		var draw_rest := action("提取剩余额度 " + money(available), "default")
+		draw_rest.disabled = not game.borrow_issue(available).is_empty()
+		draw_rest.pressed.connect(apply_loan.bind(true, available))
+		content.add_child(draw_rest)
+	if not game.lending.working.is_empty():
+		var first: Dictionary = game.lending.working.front()
+		var date := ModelMarket.date_label(game.first_day_of_month(int(first.due_month) + 1) - 1)
+		ledger_pair(content, "最近到期本金 · " + date, money(game.lending.working_due(first.due_month)), ORANGE)
+		var repayable := mini(unsettled, maxi(0, game.spendable_cash()) + game.lending.operating_funds)
+		var repay := action("提前还款 " + money(repayable), "default")
+		repay.disabled = repayable <= 0 or game.finished or game.month_closed
+		repay.pressed.connect(apply_facility_repayment.bind("", repayable))
+		content.add_child(repay)
+	var back := action("返回银行", "plain")
+	back.pressed.connect(show_bank)
+	content.add_child(back)
+
+
+func show_project_loans() -> void:
+	var content := open_dialog("算力中心建设贷", 549)
+	content.add_child(paragraph("购地后可为具体算力中心申请贷款。先支付自有资金，银行按开工和工程中期两次向项目放款。"))
+	var entries := add_scroll_list(content, 360)
+	for id in CompanyRules.centers:
+		var site: Dictionary = CompanyRules.centers[id]
+		var loan: Dictionary = game.lending.projects.get(id, {})
+		var status := "未购地"
+		if not loan.is_empty():
+			status = "已结清" if int(loan.balance) == 0 else "贷款余额 " + money(loan.balance)
+		elif game.company.centers.has(id):
+			status = "可查看贷款方案" if int(game.company.centers[id]) == 0 else "自有资金建设"
+		var project := action(site.name + " · " + status, "default")
+		project.pressed.connect(show_construction_loan.bind(id))
+		entries.add_child(project)
+	var back := action("返回银行", "plain")
+	back.pressed.connect(show_bank)
+	content.add_child(back)
+
+
+func show_construction_loan(id: String) -> void:
+	var site: Dictionary = CompanyRules.centers[id]
+	var content := open_dialog(String(site.name) + " · 建设贷", 552)
+	var loan: Dictionary = game.lending.projects.get(id, {})
+	if loan.is_empty():
+		var terms: Dictionary = CompanyRules.lending.construction
+		var credit := game.construction_credit(id)
+		ledger_pair(content, "建设总投入", money(site.build), INK)
+		ledger_pair(content, "自有资金首付", money(int(site.build) - credit), ORANGE)
+		ledger_pair(content, "银行审批额度", money(credit), GREEN, true)
+		content.add_child(paragraph("新合同年利率 %.2f%%。建设期间按已拨款金额计息，投运后的下个月起分 %d 期等额还本。" % [float(terms.annual_bps) / 100.0, int(terms.installments)]))
+		var start := action("确认贷款并开工", "primary")
+		var issue := game.center_issue(id, true)
+		start.disabled = not issue.is_empty()
+		start.pressed.connect(apply_project_financing.bind(id))
+		content.add_child(start)
+		if not issue.is_empty():
+			content.add_child(paragraph(issue, 12, ORANGE))
+	else:
+		ledger_pair(content, "已付给项目 / 合同额", "%s / %s" % [money(loan.drawn), money(loan.total)], INK)
+		ledger_pair(content, "未还本金", money(loan.balance), INK, true)
+		if int(loan.drawn) < int(loan.total):
+			ledger_pair(content, "中期放款日", ModelMarket.date_label(loan.second_draw_on), GREEN)
+		var due := game.first_day_of_month(int(loan.first_due_month) + 1) - 1
+		ledger_pair(content, "首期还本日", ModelMarket.date_label(due), INK)
+		ledger_pair(content, "每期本金 · 年利率 %.2f%%" % (float(loan.annual_bps) / 100.0), money(loan.installment), ORANGE)
+		var repayable := mini(int(loan.balance), maxi(0, game.spendable_cash()))
+		var repay := action("提前还款 " + money(repayable), "default")
+		repay.disabled = repayable <= 0 or game.day < int(game.company.centers[id]) or game.month_closed or game.finished
+		repay.pressed.connect(apply_facility_repayment.bind(id, repayable))
+		content.add_child(repay)
+	var back := row(6)
+	content.add_child(back)
+	var bank := action("查看建设贷列表", "plain")
+	bank.pressed.connect(show_project_loans)
+	back.add_child(bank)
+	var centers := action("查看算力中心", "plain")
+	centers.pressed.connect(show_compute_centers)
+	back.add_child(centers)
+
+
+func apply_project_financing(id: String) -> void:
+	var issue := game.invest_center(id, true)
+	close_dialog()
+	update_status(issue, "建设已开工，首批贷款已付给项目。")
+	show_construction_loan(id)
+
+
+func apply_facility_repayment(id: String, amount: int) -> void:
+	var issue := game.repay_working_loan(amount) if id.is_empty() else game.repay_construction_loan(id, amount)
+	close_dialog()
+	update_status(issue, "已偿还本金 %s。" % money(amount))
+	if id.is_empty():
+		show_working_loan()
+	else:
+		show_construction_loan(id)
 
 
 func show_accounting() -> void:
@@ -2135,7 +2300,12 @@ func apply_provider_negotiation(id: String) -> void:
 func apply_loan(borrowing: bool, amount: int) -> void:
 	var issue := game.borrow(amount) if borrowing else game.repay(amount)
 	close_dialog()
-	update_status(issue, "已借入 %s。" % money(amount) if borrowing else "已还款 %s。" % money(amount))
+	var success := "已借入 %s。" % money(amount) if borrowing else "已还款 %s。" % money(amount)
+	if borrowing and game.historical_calendar:
+		success = "%s 已转入经营周转专户。" % money(amount)
+	update_status(issue, success)
+	if borrowing and game.historical_calendar:
+		show_working_loan()
 
 
 func dialog_choice(parent: VBoxContainer, label: String, chosen: bool) -> Button:
@@ -2489,6 +2659,9 @@ func show_history(month := 0) -> void:
 	var advanced := int(game.history[last_day - 1].get("receivable_advance", 0))
 	if advanced > 0:
 		ledger_pair(entries, "扣除已预支的应收款", signed_money(-advanced), ORANGE)
+	var covered := int(game.history[last_day - 1].get("working_expenses_paid", 0))
+	if covered > 0:
+		ledger_pair(entries, "周转专户已支付经营账款", money(covered), GREEN)
 	entries.add_child(words("每日记录", 13, INK, true))
 	for index in range(last_day - 1, first_day - 2, -1):
 		var report := game.history[index]
@@ -2527,7 +2700,7 @@ func show_results() -> void:
 			ledger_pair(content, "未付到期款项", money(unpaid), ORANGE, true)
 		content.add_child(paragraph("第 %d 个月结算后已无可用现金，公司停止经营。" % game.month()))
 	content.add_child(paragraph("净资产 %s，已交付 %d 单，完成 %d 个微调项目。剩余贷款 %s。" % [
-		money(game.net_worth()), game.delivered, game.trained, money(game.debt)
+		money(game.net_worth()), game.delivered, game.trained, money(game.outstanding_debt())
 	]))
 	content.add_child(paragraph("知名度 %d / 100 · 公众好感 %d / 100" % [game.awareness, game.public_favor]))
 	if game.property_value() > 0:
