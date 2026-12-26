@@ -3,6 +3,8 @@ extends RefCounted
 const ModelMarket = preload("res://scripts/model_market.gd")
 const CATALOGUE_PATH := "res://data/hardware_stock.json"
 const CATEGORIES := ["gaming", "workstation", "compute"]
+const STANDARD_GRADE := "standard"
+const FULL_CONDITION := 1000
 
 static var cards: Array[Dictionary] = []
 static var cards_by_key := {}
@@ -91,6 +93,39 @@ static func used_price(key: String, reference_price: int, day: int) -> int:
 	return roundi(reference_price * rate / 100.0)
 
 
-static func resale_price(used_quote: int, age: int) -> int:
-	var condition := maxf(float(used_pricing.resale_min_percent), float(used_pricing.resale_start_percent) - maxi(0, age) / float(used_pricing.resale_days_per_point))
-	return floori(used_quote * condition / 100.0)
+static func used_week(day: int) -> int:
+	return day - posmod(int(ModelMarket.date_at(day).weekday) - 1, 7)
+
+
+static func graded_price(base: int, grade: String) -> int:
+	var offer: Dictionary = used_pricing.grades.get(grade, {})
+	return roundi(base * float(offer.get("price_percent", 100)) / 100.0)
+
+
+static func used_supply(key: String, grade: String, day: int) -> int:
+	if not used_available(key, day):
+		return 0
+	var week := used_week(day)
+	var rotation := posmod(int(cards_by_key[key].slot) + floori(float(week + 1) / 7.0), 6)
+	var first_day := maxi(1, week)
+	if not used_available(key, first_day):
+		first_day = ModelMarket.quarter_start(day)
+	match grade:
+		"refurbished":
+			return 1 if rotation in [0, 2, 4] else 0
+		STANDARD_GRADE:
+			return 2 if rotation in [1, 4] and stock_on(first_day).has(key) else 1
+		"heavy":
+			return 0 if rotation == 2 else (2 if rotation == 5 else 1)
+	return 0
+
+
+static func maintenance_cost(base: int, condition: int) -> int:
+	var surcharge := maxi(0, int(used_pricing.maintenance_threshold) - condition)
+	return base + ceili(base * surcharge / float(FULL_CONDITION))
+
+
+static func resale_price(used_quote: int, age: int, condition := FULL_CONDITION) -> int:
+	var duration_discount := maxf(float(used_pricing.resale_min_percent), float(used_pricing.resale_start_percent) - maxi(0, age) / float(used_pricing.resale_days_per_point))
+	var condition_factor := (FULL_CONDITION + condition) / (2.0 * FULL_CONDITION)
+	return floori(used_quote * duration_discount * condition_factor / 100.0)

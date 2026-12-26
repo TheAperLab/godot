@@ -93,6 +93,7 @@ func _initialize() -> void:
 	verify_historical_releases()
 	verify_quarterly_deployment()
 	verify_quarterly_hardware_market()
+	verify_used_hardware()
 	verify_historical_contract()
 	verify_historical_campaign()
 	if failures == 0:
@@ -662,6 +663,46 @@ func verify_quarterly_hardware_market() -> void:
 		expect(not current.is_empty() and current == HardwareMarket.stock_on(game.first_day_of_month(month + 3) - 1), "The same stock is offered for the entire quarter")
 		if month > 1:
 			expect(current != HardwareMarket.stock_on(start - 1), "The stock list changes at every boundary, including extended campaigns")
+
+
+func verify_used_hardware() -> void:
+	var game := Business.new()
+	var a100 := hardware_slot("a100")
+	var offers := game.used_offers(a100)
+	var standard: Dictionary = offers[1]
+	var heavy: Dictionary = offers[2]
+	expect(offers.size() == 3 and heavy.price < standard.price and heavy.maintenance > standard.maintenance, "A lower-condition offer trades a lower upfront price for higher daily maintenance")
+	expect(heavy.remaining == 1 and game.purchase_rack().is_empty(), "The first batch has one heavy-use A100 and purchases still require a cabinet")
+	var cash_before := game.cash
+	expect(game.purchase(a100, true, "heavy").is_empty() and game.cash == cash_before - int(heavy.price), "Purchasing a used offer charges that grade and consumes one unit")
+	var condition_before := game.used_hardware.condition(a100)
+	expect(game.used_offers(a100)[2].remaining == 0 and condition_before == heavy.condition, "Purchased stock and equipment retain the selected condition")
+	expect(game.resale_value(a100) < int(heavy.price) and game.forecast().maintenance == heavy.maintenance, "Condition changes the resale quote and goes into the operating bill")
+	expect(game.set_campaign(1).is_empty() and game.set_quiet(true).is_empty(), "A used card can take normal work")
+	place(game, a100, 0)
+	expect(not game.service_equipment(a100).is_empty(), "An active job blocks refurbishment")
+	game.forecast()
+	expect(game.used_hardware.condition(a100) == condition_before, "Reading a forecast does not cause wear")
+	var worked := game.settle()
+	expect(game.used_hardware.condition(a100) < condition_before and worked.maintenance == heavy.maintenance, "Settling work records wear once and charges the quoted maintenance for that day")
+	while not game.jobs[a100].is_empty() and not game.finished:
+		game.settle()
+	var restored := Business.new()
+	expect(restored.restore_snapshot(game.snapshot()) and restored.snapshot() == game.snapshot(), "An owned card and sold-out grade survive saving and loading")
+	var legacy := game.snapshot()
+	legacy.erase("used_hardware")
+	var migrated := Business.new()
+	expect(migrated.restore_snapshot(legacy) and migrated.owned[a100] and migrated.used_hardware.condition(a100) == HardwareMarket.FULL_CONDITION, "Saves without condition records keep their equipment and start at full condition")
+	var setup_cost := restored.equipment_service_cost(a100)
+	var service_cash := restored.cash
+	var earlier_quote := restored.resale_value(a100)
+	expect(restored.service_equipment(a100).is_empty() and restored.cash == service_cash - setup_cost and restored.resale_value(a100) > earlier_quote, "Refurbishment restores condition and deducts the displayed fee once")
+	expect(restored.device_maintenance(a100) == int(Business.HARDWARE[a100].maintenance) and not restored.service_equipment(a100).is_empty(), "Refurbishment restores base maintenance and cannot be repeatedly charged")
+	expect(restored.sell(a100).is_empty() and not restored.purchase(a100, true, "heavy").is_empty(), "Reselling does not recreate a sold-out lot")
+	var restock := HardwareMarket.used_week(restored.day) + 7
+	while restored.day < restock and not restored.finished:
+		restored.settle()
+	expect(restored.used_offers(a100)[2].remaining > 0 and restored.purchase(a100, true, "heavy").is_empty(), "Monday restocks permit a newly available purchase")
 
 
 func hardware_slot(key: String) -> int:

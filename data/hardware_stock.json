@@ -144,7 +144,17 @@
     "max_quote_percent": 94,
     "resale_start_percent": 88,
     "resale_min_percent": 54,
-    "resale_days_per_point": 3
+    "resale_days_per_point": 3,
+    "grades": {
+      "refurbished": {"name": "A 档 · 已整备", "condition": 950, "price_percent": 112},
+      "standard": {"name": "B 档 · 正常使用", "condition": 840, "price_percent": 100},
+      "heavy": {"name": "C 档 · 重载退役", "condition": 620, "price_percent": 78}
+    },
+    "wear_per_full_day": 3,
+    "minimum_condition": 450,
+    "service_condition": 950,
+    "maintenance_threshold": 900,
+    "service_price_percent": 50
   },
   "cards": [
     {

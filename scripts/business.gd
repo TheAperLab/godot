@@ -2,6 +2,7 @@ extends RefCounted
 
 const ModelMarket = preload("res://scripts/model_market.gd")
 const HardwareMarket = preload("res://scripts/hardware_market.gd")
+const UsedHardware = preload("res://scripts/used_hardware.gd")
 const CompanyRules = preload("res://scripts/company_rules.gd")
 const CorporateTreasury = preload("res://scripts/corporate_treasury.gd")
 const BankLending = preload("res://scripts/bank_lending.gd")
@@ -193,6 +194,7 @@ var listing_offer := -1
 var company := DEFAULT_COMPANY.duplicate(true)
 var treasury := CorporateTreasury.new()
 var lending := BankLending.new()
+var used_hardware := UsedHardware.new()
 var parks: Dictionary[String, DataCenterPark] = {}
 var historical_calendar := true
 var api_orders: Array[Dictionary] = []
@@ -231,6 +233,7 @@ func snapshot() -> Dictionary:
 	state["company"] = company
 	state["treasury"] = treasury.snapshot()
 	state["bank_lending"] = lending.snapshot()
+	state["used_hardware"] = used_hardware.snapshot(day)
 	var projects := {}
 	for city in parks:
 		var park := parks[city]
@@ -302,6 +305,10 @@ func restore_snapshot(state: Dictionary) -> bool:
 	if not valid_snapshot():
 		return false
 	if not restore_parks(state):
+		return false
+	used_hardware = UsedHardware.new()
+	var used_state: Variant = state.get("used_hardware", {})
+	if not used_state is Dictionary or not used_hardware.restore(used_state, day, owned):
 		return false
 	lending = BankLending.new()
 	if state.has("bank_lending"):
@@ -721,7 +728,7 @@ func operating_cash_reserve() -> int:
 		fixed += int(CompanyRules.accounting.daily)
 	for slot in range(owned.size()):
 		if owned[slot]:
-			fixed += int(HARDWARE[slot].maintenance)
+			fixed += device_maintenance(slot)
 	for id in company.centers:
 		var opens_on := int(company.centers[id])
 		if opens_on > 0 and opens_on <= day + int(CompanyRules.treasury.cash_reserve_days):
@@ -1748,17 +1755,38 @@ func used_available(slot: int) -> bool:
 	return historical_calendar and HardwareMarket.used_available(HARDWARE[slot].key, day)
 
 
+func used_offers(slot: int) -> Array[Dictionary]:
+	var offers: Array[Dictionary] = []
+	if not used_available(slot):
+		return offers
+	var card: Dictionary = HARDWARE[slot]
+	var base := purchase_price(slot, true)
+	for grade in HardwareMarket.used_pricing.grades:
+		var profile: Dictionary = HardwareMarket.used_pricing.grades[grade]
+		var stock := HardwareMarket.used_supply(card.key, grade, day)
+		offers.append({
+			"grade": grade, "name": profile.name, "condition": int(profile.condition),
+			"price": HardwareMarket.graded_price(base, grade),
+			"stock": stock, "remaining": maxi(0, stock - used_hardware.purchases_this_week(card.key, grade, day)),
+			"maintenance": HardwareMarket.maintenance_cost(int(card.maintenance), int(profile.condition)),
+		})
+	return offers
+
+
 func used_quote_change(slot: int) -> int:
 	var before := ModelMarket.quarter_start(day) - 1
 	var card: Dictionary = HARDWARE[slot]
 	if not historical_calendar or before < 1 or not HardwareMarket.used_available(card.key, before):
 		return 0
-	return purchase_price(slot, true) - HardwareMarket.used_price(card.key, card.price, before)
+	var prior := HardwareMarket.graded_price(HardwareMarket.used_price(card.key, card.price, before), HardwareMarket.STANDARD_GRADE)
+	return purchase_price(slot, true) - prior
 
 
-func purchase_price(slot: int, used := false) -> int:
+func purchase_price(slot: int, used := false, grade := HardwareMarket.STANDARD_GRADE) -> int:
 	var card: Dictionary = HARDWARE[slot]
-	return HardwareMarket.used_price(card.key, card.price, day) if used and historical_calendar else int(card.price)
+	if used and historical_calendar:
+		return HardwareMarket.graded_price(HardwareMarket.used_price(card.key, card.price, day), grade)
+	return int(card.price)
 
 
 func purchase_site(slot: int) -> int:
@@ -1767,35 +1795,76 @@ func purchase_site(slot: int) -> int:
 	return Site[site.to_upper()]
 
 
-func purchase_issue(slot: int, used := false) -> String:
+func purchase_issue(slot: int, used := false, grade := HardwareMarket.STANDARD_GRADE) -> String:
 	if slot < 0 or slot >= HARDWARE.size() or finished or month_closed or owned[slot]:
 		return "这台设备当前无法买入。"
 	if reserved_for_long_contract(slot):
 		return "长约履行期间无法买断这台设备。"
-	if used and not used_available(slot):
-		return "二手市场当前没有这款卡。"
-	if not used and not stock_available(slot):
+	if used:
+		if not used_available(slot):
+			return "二手市场当前没有这款卡。"
+		var key := String(HARDWARE[slot].key)
+		var stock := HardwareMarket.used_supply(key, grade, day)
+		if stock == 0:
+			return "这个成色档本周没有供货。"
+		if used_hardware.purchases_this_week(key, grade, day) >= stock:
+			return "这个成色档本周已售罄。"
+	elif not stock_available(slot):
 		return "这款卡不在本季现货目录。"
 	var site := purchase_site(slot)
 	if location < site:
 		return "迁入%s后可以采购。" % LOCATIONS[site].name
 	if not jobs[slot].is_empty():
 		return "设备有已派发的任务，空闲时可以买断。"
-	if spendable_cash() < purchase_price(slot, used):
+	if spendable_cash() < purchase_price(slot, used, grade):
 		return "现金不足以购买设备。"
 	return "" if leased[slot] else device_rack_issue()
 
 
-func purchase(slot: int, used := false) -> String:
-	var issue := purchase_issue(slot, used)
+func purchase(slot: int, used := false, grade := HardwareMarket.STANDARD_GRADE) -> String:
+	var issue := purchase_issue(slot, used, grade)
 	if not issue.is_empty():
 		return issue
-	cash -= purchase_price(slot, used)
+	cash -= purchase_price(slot, used, grade)
 	if not leased[slot]:
 		racks[racks.find(-1)] = slot
 	leased[slot] = false
 	owned[slot] = true
 	bought_on[slot] = day
+	if used:
+		used_hardware.purchase(slot, HARDWARE[slot].key, grade, day)
+	return ""
+
+
+func device_maintenance(slot: int) -> int:
+	var base := int(HARDWARE[slot].maintenance)
+	return HardwareMarket.maintenance_cost(base, used_hardware.condition(slot)) if historical_calendar else base
+
+
+func equipment_service_cost(slot: int) -> int:
+	var terms := HardwareMarket.used_pricing
+	var restored := maxi(0, int(terms.service_condition) - used_hardware.condition(slot))
+	return ceili(int(HARDWARE[slot].price) * restored * float(terms.service_price_percent) / (100.0 * HardwareMarket.FULL_CONDITION))
+
+
+func equipment_service_issue(slot: int) -> String:
+	if not historical_calendar or finished or month_closed or slot < 0 or slot >= HARDWARE.size() or not owned[slot]:
+		return "可在经营日整备自有设备。"
+	if used_hardware.condition(slot) >= int(HardwareMarket.used_pricing.maintenance_threshold):
+		return "设备状态良好。"
+	if reserved_for_long_contract(slot) or not jobs[slot].is_empty():
+		return "请先完成设备正在处理的订单或长约。"
+	if spendable_cash() < equipment_service_cost(slot):
+		return "可用现金不足以支付整备费。"
+	return ""
+
+
+func service_equipment(slot: int) -> String:
+	var issue := equipment_service_issue(slot)
+	if not issue.is_empty():
+		return issue
+	cash -= equipment_service_cost(slot)
+	used_hardware.conditions[slot] = int(HardwareMarket.used_pricing.service_condition)
 	return ""
 
 
@@ -1803,7 +1872,7 @@ func resale_value(slot: int) -> int:
 	if not owned[slot]:
 		return 0
 	if historical_calendar:
-		return HardwareMarket.resale_price(purchase_price(slot, true), day - bought_on[slot])
+		return HardwareMarket.resale_price(purchase_price(slot, true), day - bought_on[slot], used_hardware.condition(slot))
 	return floori(int(HARDWARE[slot].price) * maxi(45, 76 - (day - bought_on[slot])) / 100.0)
 
 
@@ -1822,6 +1891,7 @@ func sell(slot: int) -> String:
 	if not jobs[slot].is_empty():
 		return "请在任务交付后再卖出这台设备。"
 	cash += resale_value(slot)
+	used_hardware.conditions.erase(slot)
 	owned[slot] = false
 	bought_on[slot] = 0
 	installed[slot] = -1
@@ -2089,7 +2159,7 @@ func forecast() -> Dictionary:
 		costs.hardware = rent_total()
 		for slot in range(owned.size()):
 			if owned[slot]:
-				costs.maintenance += int(HARDWARE[slot].maintenance)
+				costs.maintenance += device_maintenance(slot)
 		costs.wages = crew_wages
 		costs.energy = use.energy
 		costs.site = venue().rent
@@ -2195,6 +2265,10 @@ func settle() -> Dictionary:
 	if auto_dispatch:
 		dispatch_by_crew()
 	var report := forecast()
+	if historical_calendar:
+		for slot in racks:
+			if slot >= 0 and owned[slot]:
+				used_hardware.wear(slot, device_utilization(slot))
 	report["day"] = day
 	report["location"] = location
 	report["crew_orders"] = crew_dispatched
