@@ -6,7 +6,6 @@ const HardwareMarket = preload("res://scripts/hardware_market.gd")
 const CompanyRules = preload("res://scripts/company_rules.gd")
 const Store = preload("res://scripts/save_store.gd")
 const CampaignStory = preload("res://scripts/campaign_story.gd")
-const ChengduPark = preload("res://scripts/chengdu_park.gd")
 var failures := 0
 
 
@@ -750,9 +749,11 @@ func verify_public_company(game: Business) -> void:
 	game.awareness = 100
 	game.public_favor = 100
 	var site: Dictionary = CompanyRules.centers.singapore
+	verify_regional_parks(game)
 	var cash := game.cash
-	expect(game.invest_center("singapore").is_empty() and game.company.centers.singapore == 0 and game.cash == cash - int(site.land), "An eligible public company can buy overseas land")
-	expect(game.invest_center("singapore").is_empty() and not game.invest_center("singapore").is_empty(), "Construction is a separate investment that cannot repeat")
+	game.cash -= int(site.land)
+	game.company.centers.singapore = 0
+	expect(game.invest_center("singapore").is_empty() and not game.invest_center("singapore").is_empty(), "A legacy overseas plot can complete its old investment once")
 	expect(game.cash == cash - int(site.land) - int(site.build) and game.forecast().center_income == 0, "No capacity is rented before the center opens")
 	var model := market_model_id("Grok 4")
 	var call := {"work": 100}
@@ -841,7 +842,9 @@ func verify_treasury(game: Business) -> void:
 func verify_construction_lending(game: Business) -> void:
 	var id := "guiyang"
 	game.awareness = 100
-	expect(not game.invest_center(id, true).is_empty() and game.invest_center(id).is_empty(), "The land must be bought with company cash before construction financing")
+	expect(not game.invest_center(id, true).is_empty() and not game.invest_center(id).is_empty(), "New projects must use the city selection workflow")
+	game.cash -= int(CompanyRules.centers[id].land)
+	game.company.centers[id] = 0
 	var cash_before := game.cash
 	var value_before := game.property_value()
 	var principal := game.construction_credit(id)
@@ -871,25 +874,28 @@ func verify_construction_lending(game: Business) -> void:
 func verify_chengdu_park(game: Business) -> void:
 	game.awareness = 100
 	var previous := game.snapshot()
-	previous.erase("chengdu_park")
+	previous.erase("data_center_parks")
 	previous.company.centers.chengdu = 0
 	var earlier := Business.new()
-	expect(earlier.restore_snapshot(previous) and earlier.park.site_id == "east" and earlier.park.land_paid == 180_000, "An existing unbuilt land purchase can enter the new site workflow without buying land again")
+	expect(earlier.restore_snapshot(previous) and earlier.parks["chengdu"].site_id == "east" and earlier.parks["chengdu"].land_paid == 180_000, "An existing unbuilt land purchase can enter the new site workflow without buying land again")
 	expect(earlier.take_park_action("grid", 0).is_empty() and not earlier.take_park_action("design", 0, "liquid").is_empty(), "The smaller grid connection cannot support the higher density plan")
 	var starting_cash := game.cash
 	expect(not game.take_park_action("grid", 0).is_empty() and game.take_park_action("reserve", 0, "west").is_empty(), "Land must be controlled before the connection decision")
 	expect(game.take_park_action("buy", 0, "west").is_empty() and game.cash == starting_cash - 135_000, "The land deposit is credited exactly once")
 	expect(game.take_park_action("grid", 0).is_empty() and game.take_park_action("design", 0, "liquid").is_empty(), "West supports the higher density plan")
 	expect(game.take_park_action("prelease", 0, "studio").is_empty() and not game.take_park_action("loan", 0).is_empty(), "Preleasing can run alongside review, but financing waits for the review")
-	var project := game.park.phases[0]
+	var project := game.parks["chengdu"].phases[0]
 	operate_park_until(game, project.review_on)
 	expect(game.take_park_action("loan", 0).is_empty(), "Construction starts with the approved phase and first tranche")
-	var loan_id: String = ChengduPark.LOAN_IDS[0]
+	var loan_id := game.parks["chengdu"].loan_id(0)
 	var loan: Dictionary = game.lending.projects[loan_id]
 	var approved := game.park_construction_credit(0)
 	expect(loan.drawn == roundi(approved * 0.30) and game.principal_due() == 0, "The loan draws 30 percent at groundbreaking and remains interest-only")
 	var restored := Business.new()
-	expect(restored.restore_snapshot(game.snapshot()), "A permit, signed prelease and staged loan can be resumed together")
+	var chengdu_save := game.snapshot()
+	chengdu_save["chengdu_park"] = chengdu_save.data_center_parks.chengdu
+	chengdu_save.erase("data_center_parks")
+	expect(restored.restore_snapshot(chengdu_save), "A Chengdu-only save migrates without losing staged loans or preleases")
 	operate_park_until(restored, project.civil_on)
 	expect(restored.lending.projects[loan_id].drawn == approved - roundi(approved * 0.30), "Civil completion releases the middle tranche once")
 	expect(not restored.take_park_action("accept", 0).is_empty(), "Civil completion alone cannot trigger handover")
@@ -901,8 +907,8 @@ func verify_chengdu_park(game: Business) -> void:
 	expect(negotiated.forecast().park_prelease_penalty == 0 and not negotiated.take_park_action("extend", 0).is_empty(), "A revised contract stops new penalties and cannot be revised repeatedly")
 	expect(restored.take_park_action("accept", 0).is_empty() and not restored.take_park_action("accept", 0).is_empty(), "Completed power, equipment and commissioning enable one handover")
 	expect(restored.lending.projects[loan_id].drawn == approved and restored.lending.projects[loan_id].first_due_month == restored.month() + 1, "The final tranche lands at handover and starts principal in the next operating month")
-	expect(restored.forecast().park_prelease_penalty == 0 and restored.forecast().center_income > 0 and restored.park.operations(0, restored.day).prelease > 0, "An operating hall earns prelease and incremental spot revenue")
-	expect(not restored.take_park_action("grid", 1).is_empty() and not restored.center_issue("singapore").is_empty(), "Both expansion paths require listing")
+	expect(restored.forecast().park_prelease_penalty == 0 and restored.forecast().center_income > 0 and restored.parks["chengdu"].operations(0, restored.day).prelease > 0, "An operating hall earns prelease and incremental spot revenue")
+	expect(not restored.take_park_action("grid", 1).is_empty() and not restored.take_park_action("buy", 0, "park", "singapore").is_empty(), "Both expansion paths require listing")
 	while (restored.month() < restored.listing_month() or not restored.month_closed) and not restored.finished:
 		if restored.awaiting_next_month():
 			restored.advance_month(false)
@@ -912,15 +918,51 @@ func verify_chengdu_park(game: Business) -> void:
 			run_campaign_day(restored)
 	expect(restored.submit_financials().is_empty() and restored.complete_listing(0).is_empty() and restored.advance_month(false).is_empty(), "The park route can continue through the real IPO and reach post-listing investment")
 	var expansion_cash := restored.cash
-	expect(restored.center_issue("singapore").is_empty() and restored.take_park_action("grid", 1).is_empty() and restored.cash < expansion_cash, "After listing the player can choose an overseas plot or spend the same cash on phase-two power")
+	expect(restored.park_phase_issue(0, "singapore").is_empty() and restored.take_park_action("grid", 1).is_empty() and restored.cash < expansion_cash, "After listing the player can choose an overseas plot or spend the same cash on phase-two power")
 	expect(restored.restore_snapshot(restored.snapshot()) and restored.take_park_action("design", 1, "liquid").is_empty(), "Phase two tracks the shared land without charging for it again and preserves both timelines")
-	var first_opening := int(restored.park.phases[0].opened_on)
-	var expansion := restored.park.phases[1]
+	var first_opening := int(restored.parks["chengdu"].phases[0].opened_on)
+	var expansion := restored.parks["chengdu"].phases[1]
 	operate_park_until(restored, expansion.review_on)
-	expect(restored.take_park_action("loan", 1).is_empty() and restored.lending.projects.has(ChengduPark.LOAN_IDS[1]), "Phase two can draw its own construction loan")
+	expect(restored.take_park_action("loan", 1).is_empty() and restored.lending.projects.has(restored.parks["chengdu"].loan_id(1)), "Phase two can draw its own construction loan")
 	if int(expansion.started_on) > 0:
 		operate_park_until(restored, expansion.test_on)
-		expect(restored.take_park_action("accept", 1).is_empty() and int(restored.park.phases[0].opened_on) == first_opening, "Phase two opens without interrupting phase one")
+		expect(restored.take_park_action("accept", 1).is_empty() and int(restored.parks["chengdu"].phases[0].opened_on) == first_opening, "Phase two opens without interrupting phase one")
+
+
+func verify_regional_parks(listed_game: Business) -> void:
+	var game := Business.new()
+	expect(game.restore_snapshot(listed_game.snapshot()), "Regional projects can branch from a real listed company")
+	game.cash = 12_000_000
+	expect(game.parks.size() == 27 and CompanyRules.park_regions.size() == 8, "The location catalog includes all requested regions and the existing Frankfurt option")
+	var guiyang := game.parks["guiyang"]
+	var beijing := game.parks["beijing"]
+	var inland: Dictionary = guiyang.profile.sites.park
+	var capital: Dictionary = beijing.profile.sites.park
+	expect(int(inland.land) == int(inland.area_sqm) * int(inland.land_per_sqm) and inland.power_cost < capital.power_cost, "Land unit price and electricity tariffs feed the actual project costs")
+	expect(guiyang.build_cost(0, "air") == 404_544 and guiyang.estimated_duration(inland) < beijing.estimated_duration(capital), "Policy changes the build quote and earliest delivery date")
+	var cash_before := game.cash
+	for city in ["guiyang", "singapore"]:
+		expect(game.take_park_action("buy", 0, "park", city).is_empty() and game.take_park_action("grid", 0, "", city).is_empty(), "Distinct parks share the bank balance and track their own power agreements")
+		expect(game.take_park_action("design", 0, "air", city).is_empty() and game.take_park_action("prelease", 0, "lab", city).is_empty(), "Domestic and overseas projects can sign local tenants")
+	var singapore := game.parks["singapore"]
+	var domestic := guiyang.phases[0]
+	var overseas := singapore.phases[0]
+	expect(game.cash == cash_before - guiyang.land_paid - singapore.land_paid - int(domestic.grid_paid) - int(overseas.grid_paid), "Project expenses deduct from the same cash once")
+	expect(domestic.review_on < overseas.review_on and domestic.grid_on < overseas.grid_on, "City selection gives each project different dates")
+	operate_park_until(game, domestic.review_on)
+	expect(game.take_park_action("loan", 0, "", "guiyang").is_empty() and not game.take_park_action("loan", 0, "", "singapore").is_empty(), "The faster review authorizes only its matching loan")
+	operate_park_until(game, overseas.review_on)
+	expect(game.take_park_action("loan", 0, "", "singapore").is_empty(), "A company can finance an overseas build while a domestic project is active")
+	var saved := Business.new()
+	expect(saved.restore_snapshot(game.snapshot()) and saved.snapshot() == game.snapshot(), "Independent locations and staged loans round-trip together")
+	operate_park_until(saved, domestic.test_on)
+	expect(saved.take_park_action("accept", 0, "", "guiyang").is_empty() and not saved.take_park_action("accept", 0, "", "singapore").is_empty(), "Only completed projects can release bank funds at acceptance")
+	var domestic_loan: Dictionary = saved.lending.projects[guiyang.loan_id(0)]
+	expect(domestic_loan.drawn == domestic_loan.total and saved.lending.projects[singapore.loan_id(0)].first_due_month == 0, "Financing stays with its own project")
+	operate_park_until(saved, overseas.test_on)
+	expect(saved.take_park_action("accept", 0, "", "singapore").is_empty(), "The overseas build reaches acceptance on its own schedule")
+	var regional_bill := saved.forecast()
+	expect(regional_bill.center_income > 0 and regional_bill.client_revenue.has("贵阳模型服务商") and regional_bill.client_revenue.has("新加坡模型服务商"), "Both online sites pay local rent into the company books")
 
 
 func operate_park_until(game: Business, end_day: int) -> void:

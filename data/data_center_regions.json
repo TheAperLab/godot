@@ -1,0 +1,79 @@
+{
+  "regions": [
+    {
+      "name": "华北",
+      "overseas": false,
+      "cities": [
+        {"id":"beijing","name":"北京","awareness":70,"area_sqm":1650,"land_per_sqm":680,"tariff_per_mwh":890,"grid":145000,"grid_days":72,"grid_mw":14,"spot_rate":3800,"construction_percent":120,"build_days":9,"review_days":16,"support_percent":0,"policy":"高密度需求，能耗审查周期较长。"},
+        {"id":"hulunbuir","name":"呼伦贝尔","awareness":55,"area_sqm":2200,"land_per_sqm":58,"tariff_per_mwh":360,"grid":71000,"grid_days":47,"grid_mw":24,"spot_rate":1600,"construction_percent":103,"build_days":14,"review_days":-4,"support_percent":12,"policy":"清洁电力与园区配套减免，冬季施工周期偏长。"}
+      ]
+    },
+    {
+      "name": "东北",
+      "overseas": false,
+      "cities": [
+        {"id":"harbin","name":"哈尔滨","awareness":55,"area_sqm":1900,"land_per_sqm":100,"tariff_per_mwh":480,"grid":65000,"grid_days":52,"grid_mw":20,"spot_rate":1950,"construction_percent":99,"build_days":12,"review_days":-2,"support_percent":9,"policy":"机房改造获得配套减免，寒冷季节拉长施工。"},
+        {"id":"shenyang","name":"沈阳","awareness":60,"area_sqm":1750,"land_per_sqm":165,"tariff_per_mwh":610,"grid":84000,"grid_days":39,"grid_mw":19,"spot_rate":2320,"construction_percent":102,"build_days":-4,"review_days":-1,"support_percent":7,"policy":"工业园已有供电设施，改造和设备交付较快。"}
+      ]
+    },
+    {
+      "name": "西北",
+      "overseas": false,
+      "cities": [
+        {"id":"xian","name":"西安","awareness":60,"area_sqm":1700,"land_per_sqm":210,"tariff_per_mwh":620,"grid":76000,"grid_days":46,"grid_mw":18,"spot_rate":2500,"construction_percent":104,"build_days":0,"review_days":-3,"support_percent":8,"policy":"园区提供并行审查和机房配套减免。"},
+        {"id":"urumqi","name":"乌鲁木齐","awareness":55,"area_sqm":2250,"land_per_sqm":65,"tariff_per_mwh":345,"grid":56000,"grid_days":67,"grid_mw":25,"spot_rate":1680,"construction_percent":110,"build_days":16,"review_days":-3,"support_percent":13,"policy":"用地和清洁电力便宜，长途设备运输与接电较慢。"}
+      ]
+    },
+    {
+      "name": "西南",
+      "overseas": false,
+      "cities": [
+        {"id":"guiyang","name":"贵阳","awareness":60,"area_sqm":1850,"land_per_sqm":108,"tariff_per_mwh":415,"grid":57000,"grid_days":45,"grid_mw":24,"spot_rate":2170,"construction_percent":98,"build_days":0,"review_days":-4,"support_percent":14,"policy":"算力园区提供配套减免和快速审查。"},
+        {"id":"chengdu","name":"成都","awareness":55,"construction_percent":100,"build_days":0,"review_days":0,"support_percent":0,"policy":"临城和西部地块可选，分别比较接电速度和供电容量。"}
+      ]
+    },
+    {
+      "name": "东南",
+      "overseas": false,
+      "cities": [
+        {"id":"nanjing","name":"南京","awareness":68,"area_sqm":1650,"land_per_sqm":320,"tariff_per_mwh":790,"grid":99000,"grid_days":58,"grid_mw":18,"spot_rate":3160,"construction_percent":108,"build_days":4,"review_days":6,"support_percent":4,"policy":"用能审查偏严，达到园区要求可获得配套减免。"},
+        {"id":"ningbo","name":"宁波","awareness":65,"area_sqm":1800,"land_per_sqm":265,"tariff_per_mwh":740,"grid":83000,"grid_days":44,"grid_mw":20,"spot_rate":2820,"construction_percent":107,"build_days":-5,"review_days":2,"support_percent":6,"policy":"港口设备交付较快，园区有建设配套减免。"}
+      ]
+    },
+    {
+      "name": "华东",
+      "overseas": false,
+      "cities": [
+        {"id":"shanghai","name":"上海","awareness":75,"area_sqm":1550,"land_per_sqm":760,"tariff_per_mwh":925,"grid":151000,"grid_days":77,"grid_mw":14,"spot_rate":4350,"construction_percent":125,"build_days":9,"review_days":18,"support_percent":0,"policy":"客户密集，工业用地紧张，能耗审批较慢。"},
+        {"id":"xiamen","name":"厦门","awareness":68,"area_sqm":1650,"land_per_sqm":342,"tariff_per_mwh":735,"grid":102000,"grid_days":60,"grid_mw":17,"spot_rate":2980,"construction_percent":110,"build_days":7,"review_days":5,"support_percent":5,"policy":"园区有配套减免，沿海场地需额外防潮。"}
+      ]
+    },
+    {
+      "name": "华南",
+      "overseas": false,
+      "cities": [
+        {"id":"guangzhou","name":"广州","awareness":72,"area_sqm":1600,"land_per_sqm":450,"tariff_per_mwh":840,"grid":133000,"grid_days":66,"grid_mw":18,"spot_rate":3510,"construction_percent":114,"build_days":6,"review_days":10,"support_percent":3,"policy":"大湾区客户报价高，供电和制冷工程投入较大。"},
+        {"id":"zhuhai","name":"珠海","awareness":65,"area_sqm":1750,"land_per_sqm":270,"tariff_per_mwh":755,"grid":107000,"grid_days":53,"grid_mw":20,"spot_rate":2870,"construction_percent":106,"build_days":3,"review_days":2,"support_percent":8,"policy":"园区有建设配套减免，场地留出防潮防汛工期。"}
+      ]
+    },
+    {
+      "name": "海外",
+      "overseas": true,
+      "cities": [
+        {"id":"los_angeles","name":"洛杉矶","awareness":90,"area_sqm":2300,"land_per_sqm":1050,"tariff_per_mwh":1450,"grid":230000,"grid_days":97,"grid_mw":18,"spot_rate":6100,"construction_percent":162,"build_days":21,"review_days":23,"support_percent":0,"policy":"高价客户较多，用电、接入和建设成本高。"},
+        {"id":"tokyo","name":"东京","awareness":90,"area_sqm":2000,"land_per_sqm":1170,"tariff_per_mwh":1390,"grid":218000,"grid_days":89,"grid_mw":16,"spot_rate":5750,"construction_percent":165,"build_days":24,"review_days":18,"support_percent":0,"policy":"核心市场地价高，耐震施工拉长工程周期。"},
+        {"id":"osaka","name":"大阪","awareness":84,"area_sqm":2100,"land_per_sqm":670,"tariff_per_mwh":1175,"grid":165000,"grid_days":73,"grid_mw":20,"spot_rate":4650,"construction_percent":140,"build_days":14,"review_days":11,"support_percent":5,"policy":"工程仍需耐震设计，园区配套减免部分建设费用。"},
+        {"id":"new_york","name":"纽约","awareness":92,"area_sqm":2200,"land_per_sqm":1120,"tariff_per_mwh":1240,"grid":253000,"grid_days":104,"grid_mw":17,"spot_rate":6300,"construction_percent":172,"build_days":20,"review_days":27,"support_percent":0,"policy":"金融客户报价高，电网排期长、审查要求高。"},
+        {"id":"reykjavik","name":"雷克雅未克","awareness":78,"area_sqm":2450,"land_per_sqm":205,"tariff_per_mwh":420,"grid":123000,"grid_days":58,"grid_mw":26,"spot_rate":2920,"construction_percent":132,"build_days":21,"review_days":2,"support_percent":10,"policy":"清洁电力和建设配套降低成本，设备海运增加工期。"},
+        {"id":"yakutsk","name":"雅库茨克","awareness":78,"area_sqm":2500,"land_per_sqm":72,"tariff_per_mwh":660,"grid":149000,"grid_days":93,"grid_mw":21,"spot_rate":2480,"construction_percent":142,"build_days":35,"review_days":9,"support_percent":9,"policy":"土地便宜，冻土施工和远距离运输拉长工期。"},
+        {"id":"melbourne","name":"墨尔本","awareness":85,"area_sqm":2450,"land_per_sqm":530,"tariff_per_mwh":945,"grid":170000,"grid_days":74,"grid_mw":22,"spot_rate":4300,"construction_percent":141,"build_days":13,"review_days":12,"support_percent":6,"policy":"园区配套支持高能效项目，审批要求用电计划。"},
+        {"id":"kuala_lumpur","name":"吉隆坡","awareness":78,"area_sqm":2350,"land_per_sqm":260,"tariff_per_mwh":575,"grid":110000,"grid_days":49,"grid_mw":25,"spot_rate":3370,"construction_percent":116,"build_days":7,"review_days":1,"support_percent":11,"policy":"土地与电价较低，园区配套支持建设，制冷投入较高。"},
+        {"id":"singapore","name":"新加坡","awareness":85,"area_sqm":1800,"land_per_sqm":1040,"tariff_per_mwh":1280,"grid":225000,"grid_days":91,"grid_mw":16,"spot_rate":6200,"construction_percent":159,"build_days":18,"review_days":25,"support_percent":3,"policy":"高价算力市场，能效审查严格，可享有限配套减免。"},
+        {"id":"hong_kong","name":"中国香港","awareness":88,"area_sqm":1650,"land_per_sqm":1470,"tariff_per_mwh":1150,"grid":203000,"grid_days":86,"grid_mw":15.5,"spot_rate":5800,"construction_percent":164,"build_days":19,"review_days":20,"support_percent":0,"policy":"低时延客户报价高，土地与接电额度紧张。"},
+        {"id":"macau","name":"中国澳门","awareness":82,"area_sqm":1400,"land_per_sqm":1045,"tariff_per_mwh":1100,"grid":176000,"grid_days":69,"grid_mw":13,"spot_rate":4950,"construction_percent":147,"build_days":10,"review_days":12,"support_percent":0,"policy":"地块较小，首期接电容量适合小规模机房。"},
+        {"id":"taiwan","name":"中国台湾","awareness":83,"area_sqm":2050,"land_per_sqm":585,"tariff_per_mwh":905,"grid":145000,"grid_days":73,"grid_mw":19,"spot_rate":4150,"construction_percent":133,"build_days":17,"review_days":10,"support_percent":5,"policy":"硬件供应链较近，耐震和并网审查仍需预留工期。"},
+        {"id":"frankfurt","name":"法兰克福","awareness":90,"area_sqm":2200,"land_per_sqm":820,"tariff_per_mwh":1120,"grid":196000,"grid_days":88,"grid_mw":19,"spot_rate":5310,"construction_percent":153,"build_days":18,"review_days":20,"support_percent":4,"policy":"互联需求强，能效和余热利用审查增加准备时间。"}
+      ]
+    }
+  ]
+}

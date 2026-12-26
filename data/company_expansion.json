@@ -41,7 +41,10 @@
       "installments": 12
     }
   },
-  "chengdu_park": {
+  "park_construction": {
+    "billable_hours": 1.25,
+    "land_hold_percent": 10,
+    "land_hold_days": 24,
     "commission_days": 7,
     "opening_draw_percent": 30,
     "acceptance_draw_percent": 30,
@@ -52,8 +55,8 @@
     "prelease_extension_discount": 12,
     "spot_fill_percent": [25, 50, 75, 90],
     "sites": {
-      "east": {"name": "临城地块", "land": 180000, "deposit": 18000, "hold_days": 21, "grid": 48000, "grid_days": 34, "grid_mw": 14, "upgrade": 90000, "upgrade_days": 42, "upgrade_mw": 22, "power_cost": 820, "spot_rate": 2400},
-      "west": {"name": "西部园区地块", "land": 135000, "deposit": 13500, "hold_days": 28, "grid": 36000, "grid_days": 63, "grid_mw": 20, "upgrade": 74000, "upgrade_days": 54, "upgrade_mw": 19, "power_cost": 625, "spot_rate": 2050}
+      "east": {"name": "临城地块", "area_sqm": 1500, "land_per_sqm": 120, "hold_days": 21, "grid": 48000, "grid_days": 34, "grid_mw": 14, "upgrade": 90000, "upgrade_days": 42, "upgrade_mw": 22, "tariff_per_mwh": 656, "spot_rate": 2400},
+      "west": {"name": "西部园区地块", "area_sqm": 1500, "land_per_sqm": 90, "hold_days": 28, "grid": 36000, "grid_days": 63, "grid_mw": 20, "upgrade": 74000, "upgrade_days": 54, "upgrade_mw": 19, "tariff_per_mwh": 500, "spot_rate": 2050}
     },
     "designs": {
       "air": {"name": "风冷机房", "pue": 1.5, "it_mw": [8, 12], "build": [480000, 920000], "review_days": 9, "civil_days": [28, 38], "equipment_days": [25, 35], "fixed_daily": [3000, 4900]},

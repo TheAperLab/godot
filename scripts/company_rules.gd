@@ -2,13 +2,16 @@ extends RefCounted
 
 const ModelMarket = preload("res://scripts/model_market.gd")
 const RULES_PATH := "res://data/company_expansion.json"
+const REGIONS_PATH := "res://data/data_center_regions.json"
 const QUOTES_PATH := "res://data/nvda_prices.json"
 
 static var stock: Dictionary
 static var accounting: Dictionary
 static var treasury: Dictionary
 static var lending: Dictionary
-static var chengdu_park: Dictionary
+static var park_construction: Dictionary
+static var park_regions: Array
+static var park_cities := {}
 static var centers := {}
 static var providers := {}
 static var providers_by_model := {}
@@ -25,7 +28,21 @@ static func _static_init() -> void:
 	accounting = rules.accounting
 	treasury = rules.treasury
 	lending = rules.lending
-	chengdu_park = rules.chengdu_park
+	park_construction = rules.park_construction
+	var regions: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(REGIONS_PATH))
+	park_regions = regions.regions
+	for region in park_regions:
+		for city in region.cities:
+			city["region"] = region.name
+			city["overseas"] = region.overseas
+			var sites := {}
+			if city.id == "chengdu":
+				for id in park_construction.sites:
+					sites[id] = price_park_site(park_construction.sites[id])
+			else:
+				sites["park"] = price_park_site(city)
+			city["sites"] = sites
+			park_cities[city.id] = city
 	for center in rules.centers:
 		centers[center.id] = center
 	for provider in rules.providers:
@@ -43,6 +60,15 @@ static func _static_init() -> void:
 		load_quotes(manifest)
 	else:
 		push_error("Cannot load NVDA quotes from " + QUOTES_PATH)
+
+
+static func price_park_site(profile: Dictionary) -> Dictionary:
+	var site := profile.duplicate()
+	site["land"] = int(site.area_sqm) * int(site.land_per_sqm)
+	site["deposit"] = roundi(int(site.land) * float(park_construction.land_hold_percent) / 100.0)
+	site["hold_days"] = int(site.get("hold_days", park_construction.land_hold_days))
+	site["power_cost"] = roundi(int(site.tariff_per_mwh) * float(park_construction.billable_hours))
+	return site
 
 
 static func load_quotes(manifest: Dictionary) -> void:
