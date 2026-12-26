@@ -30,7 +30,14 @@ func restore(state: Dictionary, day: int, period: int, centers: Dictionary) -> b
 			return false
 		if int(centers.get(id, 0)) < loan.second_draw_on or loan.second_draw_on <= 0 or loan.drawn <= 0 or loan.drawn > loan.total or loan.balance > loan.drawn or loan.installment <= 0:
 			return false
-		if day >= int(loan.second_draw_on) and loan.drawn < loan.total:
+		var completion_draw: Variant = loan.get("completion_draw", 0)
+		if not completion_draw is int or completion_draw < 0 or completion_draw >= loan.total:
+			return false
+		if day >= int(loan.second_draw_on) and loan.drawn < int(loan.total) - completion_draw:
+			return false
+		if completion_draw > 0 and ((loan.first_due_month > 0) != (loan.drawn == loan.total)):
+			return false
+		if completion_draw == 0 and loan.first_due_month == 0:
 			return false
 	working.assign(state.working.duplicate(true))
 	projects = state.projects.duplicate(true)
@@ -72,7 +79,7 @@ func working_due(period: int) -> int:
 func construction_due(period: int) -> int:
 	var due := 0
 	for loan in projects.values():
-		if period >= int(loan.first_due_month):
+		if int(loan.first_due_month) > 0 and period >= int(loan.first_due_month):
 			due += mini(int(loan.balance), int(loan.installment))
 	return due
 
@@ -107,24 +114,36 @@ func repay_working(amount: int) -> int:
 	return amount - from_account
 
 
-func fund_construction(id: String, total: int, first_draw: int, second_draw_on: int, first_due_month: int, annual_bps: int, installments: int) -> void:
+func fund_construction(id: String, total: int, first_draw: int, second_draw_on: int, first_due_month: int, annual_bps: int, installments: int, completion_draw := 0) -> void:
 	projects[id] = {
 		"total": total, "drawn": first_draw, "balance": first_draw, "second_draw_on": second_draw_on,
 		"first_due_month": first_due_month, "annual_bps": annual_bps, "installment": ceili(float(total) / installments),
 	}
+	if completion_draw > 0:
+		projects[id]["completion_draw"] = completion_draw
 
 
 func draw_on_progress(day: int) -> void:
 	for loan in projects.values():
 		if day == int(loan.second_draw_on):
-			loan.balance += int(loan.total) - int(loan.drawn)
-			loan.drawn = loan.total
+			var scheduled_total := int(loan.total) - int(loan.get("completion_draw", 0))
+			var tranche := maxi(0, scheduled_total - int(loan.drawn))
+			loan.balance += tranche
+			loan.drawn += tranche
+
+
+func release_construction_balance(id: String, first_due_month: int) -> void:
+	var loan: Dictionary = projects.get(id, {})
+	if not loan.is_empty() and int(loan.first_due_month) == 0:
+		loan.balance += int(loan.total) - int(loan.drawn)
+		loan.drawn = loan.total
+		loan.first_due_month = first_due_month
 
 
 func repay_due_construction(period: int, available: int) -> int:
 	var remaining := available
 	for loan in projects.values():
-		if period >= int(loan.first_due_month):
+		if int(loan.first_due_month) > 0 and period >= int(loan.first_due_month):
 			var payment := mini(remaining, mini(int(loan.balance), int(loan.installment)))
 			loan.balance -= payment
 			remaining -= payment

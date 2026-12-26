@@ -4,6 +4,7 @@ const Business = preload("res://scripts/business.gd")
 const ModelMarket = preload("res://scripts/model_market.gd")
 const CompanyRules = preload("res://scripts/company_rules.gd")
 const CampaignStory = preload("res://scripts/campaign_story.gd")
+const ChengduPark = preload("res://scripts/chengdu_park.gd")
 const YardView = preload("res://scripts/yard_view.gd")
 const SaveStore = preload("res://scripts/save_store.gd")
 
@@ -483,7 +484,7 @@ func advance_operating_week() -> void:
 			break
 		report = next
 		steps += 1
-		if game.finished or game.month_closed or bool(report.get("facility_opened", false)) or not ModelMarket.recent(game.day, 1).is_empty() or not treasury_arrival_notice().is_empty():
+		if game.finished or game.month_closed or bool(report.get("facility_opened", false)) or not ModelMarket.recent(game.day, 1).is_empty() or not treasury_arrival_notice().is_empty() or not park_milestone_notice().is_empty():
 			break
 	if steps > 0:
 		show_settlement(report, had_deliveries, steps)
@@ -819,6 +820,8 @@ func add_bill_rows(ledger: VBoxContainer, bill: Dictionary) -> void:
 		ledger_pair(ledger, "API 服务费", signed_money(-int(bill.api_cost)), ORANGE)
 	if int(bill.contract_penalty) > 0:
 		ledger_pair(ledger, "长约违约扣款", signed_money(-int(bill.contract_penalty)), ORANGE)
+	if int(bill.park_prelease_penalty) > 0:
+		ledger_pair(ledger, "成都预租逾期扣款", signed_money(-int(bill.park_prelease_penalty)), ORANGE)
 	for expense in [["算力中心运营费", bill.center_cost], ["会计薪资", bill.accountant_wages], ["应收款保理费", bill.factoring_fee], ["供应商谈判费", bill.partner_fee]]:
 		if int(expense[1]) > 0:
 			ledger_pair(ledger, expense[0], signed_money(-int(expense[1])), ORANGE)
@@ -929,7 +932,7 @@ func show_settlement(report: Dictionary, had_deliveries: bool, days := 1) -> voi
 		message = "自建机房已投运。可签分区租约，也可保留全量自营吞吐。"
 		message_is_error = false
 	if game.day > int(report.day):
-		message += treasury_arrival_notice()
+		message += treasury_arrival_notice() + park_milestone_notice()
 	var first_delivery := not had_deliveries and game.delivered > 0
 	if first_delivery:
 		tutorial_enabled = false
@@ -1068,7 +1071,7 @@ func begin_next_month() -> void:
 	if game.historical_calendar and ModelMarket.quarter_start(game.day) != previous_quarter:
 		status = "新季度 · 模型目录与显卡现货已换批，二手报价已更新。"
 	if issue.is_empty():
-		status += treasury_arrival_notice()
+		status += treasury_arrival_notice() + park_milestone_notice()
 	update_status(issue, status)
 	if not issue.is_empty():
 		show_chapter_end()
@@ -1091,6 +1094,19 @@ func treasury_arrival_notice() -> String:
 	if int(flows.deposit_principal_returned) > 0:
 		notice += " · 存款本金已到账"
 	return notice
+
+
+func park_milestone_notice() -> String:
+	for phase in range(game.park.phases.size()):
+		var project: Dictionary = game.park.phases[phase]
+		var title := "成都一期" if phase == 0 else "成都二期"
+		for milestone in [["test_on", "可以验收"], ["grid_on", "已送电"], ["civil_on", "土建完工"], ["equipment_on", "设备到货"], ["review_on", "节能审查完成"]]:
+			if project[milestone[0]] == game.day:
+				return " · " + title + milestone[1]
+		var deadline: int = game.park.prelease_deadline(project)
+		if deadline > 0 and deadline == game.day and int(project.opened_on) == 0:
+			return " · " + title + "预租今日到交付期限"
+	return ""
 
 
 func show_third_chapter_brief() -> void:
@@ -1233,6 +1249,8 @@ func show_later_month_end() -> void:
 			var outlook := "新机房已经投运。场地能提供多少吞吐、出租分区能赚多少，都得拿账本说话。"
 			if game.location != Business.Site.OWNED:
 				outlook = "现在的场地还能继续经营。花钱扩建之前，先把现有租金和近几个月的利润摊开看看。"
+			if int(game.park.phases[0].opened_on) > 0:
+				outlook = "成都一期已经验收，下一张账单会记上客户实际租了多少机位。我们先把这期运营跑稳，二期和海外的报价都可以留到上市后再看。"
 			story_line(content, ZHOU_HENG, outlook)
 		5:
 			var outlook := "审阅的底稿齐了。发行要用最新的两期月结数据，我们会在下一次结算后重新核对。"
@@ -1254,11 +1272,17 @@ func show_later_chapter_brief() -> void:
 	match game.chapter():
 		4:
 			story_line(content, ZHOU_HENG, CampaignStory.scenes.chapter_four.scene)
-			content.add_child(paragraph("可以维持现有场地，也可以去「场地」比较整租和自建。自建完成后，可以保留全部吞吐自营，或把部分容量出租。"))
-			details = action("比较场地方案", "default")
+			if game.historical_calendar:
+				content.add_child(paragraph("成都园区一期开放。先比较两块地的接电时间和容量，再决定冷却方案、开工资金与交付日期。"))
+			else:
+				content.add_child(paragraph("可以维持现有场地，也可以去「场地」比较整租和自建。"))
+			details = action("规划成都园区" if game.historical_calendar else "比较场地方案", "default")
 			details.pressed.connect(func() -> void:
 				finish_chapter_brief()
-				show_locations()
+				if game.historical_calendar:
+					show_chengdu_park()
+				else:
+					show_locations()
 			)
 		5:
 			story_line(content, REVIEWER, CampaignStory.scenes.chapter_five.scene)
@@ -1432,6 +1456,9 @@ func show_public_company() -> void:
 	var shareholders := action("股东与分红", "default")
 	shareholders.pressed.connect(show_shareholders)
 	links.add_child(shareholders)
+	var expansion := action("看上市后的扩张方向", "default")
+	expansion.pressed.connect(show_post_ipo_expansion)
+	links.add_child(expansion)
 	if game.awaiting_next_month():
 		if not filed:
 			var filing := action("披露本月财务报表", "primary")
@@ -1946,12 +1973,18 @@ func apply_location(index: int) -> void:
 	update_status(issue, "已签署 %s。场租和电费从今天开始按新协议计费。" % Business.LOCATIONS[index].name)
 
 
-func show_compute_centers() -> void:
-	var content := open_dialog("算力中心投资", 585)
+func show_compute_centers(overseas := false) -> void:
+	var content := open_dialog("海外算力中心" if overseas else "算力中心投资", 585)
 	content.add_child(paragraph("先购地，再拨款开工。投运后向区域客户提供批发算力，收入和运营费统一进入月结。海外投资面向上市公司。"))
+	if not overseas:
+		var park_button := action("成都园区 · 选址与分期建设", "primary")
+		park_button.pressed.connect(show_chengdu_park)
+		content.add_child(park_button)
 	var entries := add_scroll_list(content, 450)
 	for id in CompanyRules.centers:
 		var site: Dictionary = CompanyRules.centers[id]
+		if (overseas and not site.listed) or (id == "chengdu" and not game.company.centers.has(id)):
+			continue
 		var open_on := int(game.company.centers.get(id, -1))
 		ledger_pair(entries, site.name, power_text(site.mw), INK, true)
 		if open_on > 0:
@@ -1966,7 +1999,7 @@ func show_compute_centers() -> void:
 			var action_button := action(label, "default")
 			var issue := game.center_issue(id)
 			action_button.disabled = not issue.is_empty()
-			action_button.pressed.connect(apply_center_investment.bind(id))
+			action_button.pressed.connect(apply_center_investment.bind(id, overseas))
 			entries.add_child(action_button)
 			if open_on == 0:
 				var finance := action("查看贷款开工方案", "default")
@@ -1978,12 +2011,199 @@ func show_compute_centers() -> void:
 				entries.add_child(paragraph(issue, 12, ORANGE))
 
 
-func apply_center_investment(id: String) -> void:
+func apply_center_investment(id: String, overseas := false) -> void:
 	var action_text := "建设已开工。" if game.company.centers.has(id) else "地块已购入。"
 	var issue := game.invest_center(id)
 	close_dialog()
 	update_status(issue, action_text)
-	show_compute_centers()
+	show_compute_centers(overseas)
+
+
+func show_post_ipo_expansion() -> void:
+	var content := open_dialog("上市后扩张", 560)
+	ledger_pair(content, "可用公司现金", money(game.spendable_cash()), INK, true)
+	content.add_child(paragraph("可以在一期旁增加二期，也可以开拓海外市场。两条路线都使用公司现金，并各自承担接下来的工程和还款。"))
+	var phase_two := action("成都二期 · 原址增容", "primary")
+	phase_two.pressed.connect(show_chengdu_park.bind(1))
+	content.add_child(phase_two)
+	if not game.park_first_phase_online():
+		content.add_child(paragraph("成都一期投运后可原址增容。", 12, MUTED))
+	var overseas := action("海外建站 · 新加坡与法兰克福", "default")
+	overseas.pressed.connect(show_compute_centers.bind(true))
+	content.add_child(overseas)
+
+
+func show_chengdu_park(phase := 0) -> void:
+	var content := open_dialog("成都算力园区", 625)
+	var tabs := row(8)
+	content.add_child(tabs)
+	for index in range(2):
+		var tab := action("一期" if index == 0 else "二期", "soft" if index == phase else "default")
+		tab.disabled = index == phase
+		tab.pressed.connect(show_chengdu_park.bind(index))
+		tabs.add_child(tab)
+	if game.listed():
+		var overseas := action("比较海外建站", "default")
+		overseas.pressed.connect(show_post_ipo_expansion)
+		tabs.add_child(overseas)
+	ledger_pair(content, "可用公司现金", money(game.spendable_cash()), INK, true)
+	var entries := add_scroll_list(content, 510)
+	var issue := game.park_phase_issue(phase)
+	if not issue.is_empty():
+		entries.add_child(paragraph(issue, 14, ORANGE))
+	if game.historical_calendar and game.chapter() >= 4:
+		if phase == 0 and not game.company.centers.has("chengdu"):
+			if game.park.site_id.is_empty():
+				add_park_land_choices(entries)
+			else:
+				add_park_phase(entries, phase)
+		elif phase == 1 and game.listed() and game.park_first_phase_online():
+			add_park_phase(entries, phase)
+	if game.awaiting_next_month():
+		var next := action("进入下个月", "primary")
+		next.pressed.connect(begin_next_month)
+		content.add_child(next)
+	var back := action("返回算力中心", "plain")
+	back.pressed.connect(show_compute_centers)
+	content.add_child(back)
+
+
+func add_park_land_choices(entries: VBoxContainer) -> void:
+	var terms := CompanyRules.chengdu_park
+	for id in terms.sites:
+		var parcel: Dictionary = terms.sites[id]
+		ledger_pair(entries, parcel.name, money(parcel.land), INK, true)
+		entries.add_child(paragraph("接电容量 %d MW · 约 %d 天接电 · 接电费 %s" % [int(parcel.grid_mw), int(parcel.grid_days), money(parcel.grid)]))
+		entries.add_child(paragraph("每 MW 每日供电成本 %s · 散租报价 %s" % [money(parcel.power_cost), money(parcel.spot_rate)], 12, MUTED))
+		var choices := row(8)
+		entries.add_child(choices)
+		add_park_button(choices, "保留地块 · 订金 " + money(parcel.deposit), "reserve", 0, id)
+		add_park_button(choices, "购地 " + money(game.park_land_cost(id)), "buy", 0, id)
+		entries.add_child(horizontal_rule())
+	var held: String = game.park.active_reservation(game.day)
+	if not held.is_empty():
+		ledger_pair(entries, "已保留 · " + String(terms.sites[held].name), ModelMarket.date_label(game.park.reserved_until), GREEN)
+		entries.add_child(paragraph("同一地块成交时抵扣订金，超过保留期限或主动放弃时损失订金。", 12))
+		add_park_button(entries, "放弃保留", "release", 0)
+
+
+func add_park_phase(entries: VBoxContainer, phase: int) -> void:
+	var project: Dictionary = game.park.phases[phase]
+	var parcel: Dictionary = game.park.site()
+	var terms := CompanyRules.chengdu_park
+	ledger_pair(entries, parcel.name, "规划可用供电 %.1f MW" % game.park_grid_capacity(phase), INK, true)
+	if int(project.grid_on) == 0:
+		var days := int(parcel.grid_days if phase == 0 else parcel.upgrade_days)
+		entries.add_child(paragraph("接电预计需要 %d 天。设计审查和工程可以在供电到位前进行。" % days))
+		add_park_button(entries, "签接电协议 " + money(game.park_grid_fee(phase)), "grid", phase)
+		return
+	park_progress_row(entries, "电网送电", int(project.grid_on))
+	if int(project.started_on) == 0 and project.tenant.is_empty():
+		for id in terms.designs:
+			var design: Dictionary = terms.designs[id]
+			var it_load := int(design.it_mw[phase])
+			var label := "%s · IT 容量 %d MW · PUE %.2f" % [design.name, it_load, float(design.pue)]
+			add_park_button(entries, label, "design", phase, id)
+			entries.add_child(paragraph("建设 %s · 需 %.1f MW 供电 (%s)" % [money(design.build[phase]), it_load * float(design.pue), "供电满足" if it_load * float(design.pue) <= game.park_grid_capacity(phase) else "超出供电上限"], 12))
+	if project.design.is_empty():
+		return
+	var chosen: Dictionary = terms.designs[project.design]
+	ledger_pair(entries, "已选设计 · " + String(chosen.name), "%d MW IT" % int(chosen.it_mw[phase]), INK)
+	park_progress_row(entries, "节能审查", int(project.review_on))
+	if int(project.started_on) == 0:
+		var start := maxi(game.day, int(project.review_on))
+		var projected := maxi(int(project.grid_on), start + maxi(int(chosen.civil_days[phase]), int(chosen.equipment_days[phase]))) + int(terms.commission_days)
+		ledger_pair(entries, "按最早开工预估验收", ModelMarket.date_label(projected), VIOLET)
+		var choices := row(8)
+		entries.add_child(choices)
+		add_park_button(choices, "自筹开工 " + money(game.park_build_cost(phase)), "cash", phase)
+		add_park_button(choices, "建设贷开工 · 自付 " + money(game.park_build_cost(phase) - game.park_construction_credit(phase)), "loan", phase)
+		entries.add_child(paragraph("建设贷最高 %s，开工、土建完工及最终验收后分批直付项目。" % money(game.park_construction_credit(phase)), 12))
+		var loan_issue := game.park_action_issue("loan", phase, "")
+		if not loan_issue.is_empty():
+			entries.add_child(paragraph(loan_issue, 12, ORANGE))
+	else:
+		park_progress_row(entries, "土建完工", int(project.civil_on))
+		park_progress_row(entries, "设备到货", int(project.equipment_on))
+		park_progress_row(entries, "联调完成", int(project.test_on))
+		if int(project.opened_on) == 0:
+			add_park_button(entries, "确认验收并投运", "accept", phase)
+		else:
+			var today := game.park.operations(phase, game.day)
+			ledger_pair(entries, "已投运 · 上架容量", "%.1f / %d MW" % [float(today.occupied_mw), int(chosen.it_mw[phase])], GREEN, true)
+			ledger_pair(entries, "今日经营净额", signed_money(int(today.prelease) + int(today.spot) - int(today.cost)), GREEN)
+		add_park_loan_rows(entries, phase)
+	add_park_prelease(entries, phase)
+
+
+func add_park_loan_rows(entries: VBoxContainer, phase: int) -> void:
+	var id: String = ChengduPark.LOAN_IDS[phase]
+	var loan: Dictionary = game.lending.projects.get(id, {})
+	if loan.is_empty():
+		return
+	ledger_pair(entries, "建设贷已拨 / 合同额", "%s / %s" % [money(loan.drawn), money(loan.total)], INK)
+	if int(loan.first_due_month) == 0:
+		entries.add_child(paragraph("建设期间按已拨本金计息，验收后释放尾款。", 12, MUTED))
+	else:
+		var first := game.first_day_of_month(int(loan.first_due_month) + 1) - 1
+		ledger_pair(entries, "首期还本 · " + ModelMarket.date_label(first), money(loan.installment), ORANGE)
+		ledger_pair(entries, "未还本金", money(loan.balance), INK)
+		var amount := mini(int(loan.balance), maxi(0, game.spendable_cash()))
+		if amount > 0 and not game.finished and not game.month_closed:
+			var repay := action("提前还款 " + money(amount), "default")
+			repay.pressed.connect(apply_facility_repayment.bind(id, amount))
+			entries.add_child(repay)
+
+
+func add_park_prelease(entries: VBoxContainer, phase: int) -> void:
+	var project: Dictionary = game.park.phases[phase]
+	var terms := CompanyRules.chengdu_park
+	entries.add_child(horizontal_rule())
+	if project.tenant.is_empty():
+		if int(project.opened_on) == 0:
+			for id in terms.tenants:
+				var offer: Dictionary = terms.tenants[id]
+				add_park_button(entries, "预租 · " + String(offer.name), "prelease", phase, id)
+				entries.add_child(paragraph("交付截止 %s · %d%% 容量 · %d 天租期 · %s / MW·天" % [ModelMarket.date_label(game.day + int(offer.deadline_days)), int(offer.share_percent), int(offer.term_days), money(offer.rate)], 12))
+			entries.add_child(paragraph("逾期每天扣 %s，宽限 %d 天。未预租的容量随运营逐步上架。" % [money(terms.prelease_penalty_daily), int(terms.prelease_grace_days)], 12, ORANGE))
+		return
+	var lease: Dictionary = terms.tenants[project.tenant]
+	var deadline: int = game.park.prelease_deadline(project)
+	var opening := int(project.opened_on)
+	var last := deadline + int(terms.prelease_grace_days)
+	var state := "等候交付"
+	if opening > 0:
+		state = "已供租户使用" if opening <= last else "预租已失效"
+		if opening <= last and game.day >= opening + int(lease.term_days):
+			state = "租期结束，机位回到散租"
+	elif game.day > deadline:
+		state = "预租已失效" if game.day > last else "交付逾期 · 每日扣款"
+	ledger_pair(entries, String(lease.name) + " · " + state, ModelMarket.date_label(deadline), VIOLET)
+	if not game.park_action_issue("extend", phase, "").is_empty():
+		return
+	var label := "与客户改期 · 延后 %d 天 · 租金降低 %d%%" % [int(terms.prelease_extension_days), int(terms.prelease_extension_discount)]
+	add_park_button(entries, label, "extend", phase)
+
+
+func park_progress_row(entries: VBoxContainer, label: String, due: int) -> void:
+	var done := game.day >= due
+	ledger_pair(entries, label, ("已完成 · " if done else "预计 · ") + ModelMarket.date_label(due), GREEN if done else MUTED)
+
+
+func add_park_button(parent: Container, label: String, operation: String, phase: int, choice := "") -> void:
+	var button := action(label, "primary" if operation == "accept" else "default")
+	var issue := game.park_action_issue(operation, phase, choice)
+	button.disabled = not issue.is_empty()
+	button.tooltip_text = issue
+	button.pressed.connect(apply_park_action.bind(operation, phase, choice, label))
+	parent.add_child(button)
+
+
+func apply_park_action(operation: String, phase: int, choice: String, label: String) -> void:
+	var issue := game.take_park_action(operation, phase, choice)
+	close_dialog()
+	update_status(issue, label + " · 已办理")
+	show_chengdu_park(phase)
 
 
 func show_campus() -> void:
@@ -2155,9 +2375,14 @@ func show_working_loan() -> void:
 
 func show_project_loans() -> void:
 	var content := open_dialog("算力中心建设贷", 549)
-	content.add_child(paragraph("购地后可为具体算力中心申请贷款。先支付自有资金，银行按开工和工程中期两次向项目放款。"))
+	content.add_child(paragraph("购地后可为独立项目申请建设贷。成都园区按开工、土建完工、验收三个节点放款，其他中心按两次拨付。"))
 	var entries := add_scroll_list(content, 360)
+	var park_button := action("成都园区 · 分期建设贷", "primary")
+	park_button.pressed.connect(show_chengdu_park)
+	entries.add_child(park_button)
 	for id in CompanyRules.centers:
+		if id == "chengdu" and not game.lending.projects.has(id):
+			continue
 		var site: Dictionary = CompanyRules.centers[id]
 		var loan: Dictionary = game.lending.projects.get(id, {})
 		var status := "未购地"
@@ -2228,7 +2453,11 @@ func apply_facility_repayment(id: String, amount: int) -> void:
 	if id.is_empty():
 		show_working_loan()
 	else:
-		show_construction_loan(id)
+		var phase := ChengduPark.LOAN_IDS.find(id)
+		if phase >= 0:
+			show_chengdu_park(phase)
+		else:
+			show_construction_loan(id)
 
 
 func show_accounting() -> void:

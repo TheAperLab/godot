@@ -41,6 +41,29 @@
       "installments": 12
     }
   },
+  "chengdu_park": {
+    "commission_days": 7,
+    "opening_draw_percent": 30,
+    "acceptance_draw_percent": 30,
+    "legacy_power_mw": 12,
+    "prelease_grace_days": 14,
+    "prelease_penalty_daily": 4400,
+    "prelease_extension_days": 21,
+    "prelease_extension_discount": 12,
+    "spot_fill_percent": [25, 50, 75, 90],
+    "sites": {
+      "east": {"name": "临城地块", "land": 180000, "deposit": 18000, "hold_days": 21, "grid": 48000, "grid_days": 34, "grid_mw": 14, "upgrade": 90000, "upgrade_days": 42, "upgrade_mw": 22, "power_cost": 820, "spot_rate": 2400},
+      "west": {"name": "西部园区地块", "land": 135000, "deposit": 13500, "hold_days": 28, "grid": 36000, "grid_days": 63, "grid_mw": 20, "upgrade": 74000, "upgrade_days": 54, "upgrade_mw": 19, "power_cost": 625, "spot_rate": 2050}
+    },
+    "designs": {
+      "air": {"name": "风冷机房", "pue": 1.5, "it_mw": [8, 12], "build": [480000, 920000], "review_days": 9, "civil_days": [28, 38], "equipment_days": [25, 35], "fixed_daily": [3000, 4900]},
+      "liquid": {"name": "冷板液冷", "pue": 1.25, "it_mw": [12, 17], "build": [645000, 1180000], "review_days": 13, "civil_days": [32, 42], "equipment_days": [44, 55], "fixed_daily": [4200, 6300]}
+    },
+    "tenants": {
+      "studio": {"name": "青禾渲染集群", "deadline_days": 63, "term_days": 120, "share_percent": 50, "rate": 2550},
+      "lab": {"name": "西南模型实验室", "deadline_days": 97, "term_days": 150, "share_percent": 65, "rate": 1930}
+    }
+  },
   "centers": [
     {"id": "chengdu", "name": "成都 · 国内西南", "awareness": 55, "listed": false, "land": 180000, "build": 480000, "days": 14, "mw": 120, "income": 16000, "daily": 6500},
     {"id": "guiyang", "name": "贵阳 · 国内西南", "awareness": 65, "listed": false, "land": 240000, "build": 720000, "days": 18, "mw": 190, "income": 23500, "daily": 9500},

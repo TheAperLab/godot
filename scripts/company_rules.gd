@@ -8,6 +8,7 @@ static var stock: Dictionary
 static var accounting: Dictionary
 static var treasury: Dictionary
 static var lending: Dictionary
+static var chengdu_park: Dictionary
 static var centers := {}
 static var providers := {}
 static var providers_by_model := {}
@@ -24,6 +25,7 @@ static func _static_init() -> void:
 	accounting = rules.accounting
 	treasury = rules.treasury
 	lending = rules.lending
+	chengdu_park = rules.chengdu_park
 	for center in rules.centers:
 		centers[center.id] = center
 	for provider in rules.providers:

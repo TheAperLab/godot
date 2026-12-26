@@ -15,6 +15,8 @@ static func recap(game: Business, chapter: int) -> String:
 		3:
 			return third_chapter(game)
 		4:
+			if int(game.park.phases[0].opened_on) > 0:
+				return scenes.chapter_four.chengdu
 			return scenes.chapter_four.owned if game.location == Business.Site.OWNED else scenes.chapter_four.leased % game.venue().name
 		5:
 			if game.review_ready():

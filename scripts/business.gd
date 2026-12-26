@@ -5,6 +5,7 @@ const HardwareMarket = preload("res://scripts/hardware_market.gd")
 const CompanyRules = preload("res://scripts/company_rules.gd")
 const CorporateTreasury = preload("res://scripts/corporate_treasury.gd")
 const BankLending = preload("res://scripts/bank_lending.gd")
+const ChengduPark = preload("res://scripts/chengdu_park.gd")
 const STARTING_CASH := 200_000
 const DAYS_PER_MONTH := 30
 const CHAPTER_COUNT := 6
@@ -44,7 +45,7 @@ const CREDIT_LIMIT := 300_000
 const INTEREST_RATE := 0.006
 const MONTHLY_PRINCIPAL_RATE := 0.10
 const CURRENT_MODEL := -2
-const COMPANY_BILL_FIELDS := ["center_income", "center_cost", "accountant_wages", "factoring_fee", "partner_fee"]
+const COMPANY_BILL_FIELDS := ["center_income", "center_cost", "accountant_wages", "factoring_fee", "partner_fee", "park_prelease_penalty"]
 const BANK_BILL_FIELDS := ["working_interest", "construction_interest"]
 const DEFAULT_COMPANY := {
 	"listed_on": 0, "close": 0, "prior_close": 0, "filed_month": 0, "accountant": false,
@@ -53,7 +54,7 @@ const DEFAULT_COMPANY := {
 const BILL_FIELDS := [
 	"revenue", "facility_income", "long_contract_income", "review_fee", "costs", "net", "hardware", "energy", "site", "ads", "interest", "boost", "overhead", "maintenance", "wages", "kwh", "api_cost", "contract_penalty",
 	"center_income", "center_cost", "accountant_wages", "factoring_fee", "partner_fee",
-	"working_interest", "construction_interest",
+	"working_interest", "construction_interest", "park_prelease_penalty",
 ]
 const SAVED_FIELDS := [
 	"day", "cash", "debt", "delivered", "trained", "location", "grid_reserved", "construction_days",
@@ -192,6 +193,7 @@ var listing_offer := -1
 var company := DEFAULT_COMPANY.duplicate(true)
 var treasury := CorporateTreasury.new()
 var lending := BankLending.new()
+var park := ChengduPark.new()
 var historical_calendar := true
 var api_orders: Array[Dictionary] = []
 var contract_backup := -1
@@ -222,6 +224,7 @@ func snapshot() -> Dictionary:
 	state["company"] = company
 	state["treasury"] = treasury.snapshot()
 	state["bank_lending"] = lending.snapshot()
+	state["chengdu_park"] = park.snapshot()
 	return state.duplicate(true)
 
 
@@ -286,9 +289,22 @@ func restore_snapshot(state: Dictionary) -> bool:
 		finished = false
 	if not valid_snapshot():
 		return false
+	park = ChengduPark.new()
+	if state.has("chengdu_park"):
+		if not state.chengdu_park is Dictionary or not park.restore(state.chengdu_park, day):
+			return false
+	if int(company.centers.get("chengdu", -1)) == 0:
+		park.site_id = "east"
+		park.land_paid = int(CompanyRules.centers.chengdu.land)
+		company.centers.erase("chengdu")
+	elif company.centers.has("chengdu") and park.site_id.is_empty():
+		park.site_id = "east"
 	lending = BankLending.new()
 	if state.has("bank_lending"):
-		if not state.bank_lending is Dictionary or not lending.restore(state.bank_lending, day, month(), company.centers):
+		var financed_centers: Dictionary = company.centers.duplicate()
+		for phase in range(park.phases.size()):
+			financed_centers[ChengduPark.LOAN_IDS[phase]] = int(park.phases[phase].test_on)
+		if not state.bank_lending is Dictionary or not lending.restore(state.bank_lending, day, month(), financed_centers):
 			return false
 		if not historical_calendar and (not lending.working.is_empty() or not lending.projects.is_empty()):
 			return false
@@ -425,6 +441,11 @@ func net_worth() -> int:
 
 func property_value() -> int:
 	var value := FACILITY_BOOK_VALUE if location == Site.OWNED else 0
+	value += park.land_paid
+	for phase in range(park.phases.size()):
+		var project := park.phases[phase]
+		var finance: Dictionary = lending.projects.get(ChengduPark.LOAN_IDS[phase], {})
+		value += int(project.grid_paid) + int(project.cash_spent) + int(finance.get("drawn", 0))
 	for id in company.centers:
 		var site: Dictionary = CompanyRules.centers[id]
 		value += int(site.land)
@@ -583,6 +604,8 @@ func listing_issue(index: int) -> String:
 		return "请先完成在建机房和分区租约。"
 	if company.centers.values().any(func(opening: int) -> bool: return opening > day):
 		return "请等在建算力中心投运后再申请发行。"
+	if park.phases.any(func(project: Dictionary) -> bool: return project.started_on > 0 and project.opened_on == 0):
+		return "请等成都园区在建项目完成验收后再申请发行。"
 	for job in jobs:
 		if not job.is_empty():
 			return "请先交付仍在运行的任务。"
@@ -675,6 +698,9 @@ func operating_cash_reserve() -> int:
 		var opens_on := int(company.centers[id])
 		if opens_on > 0 and opens_on <= day + int(CompanyRules.treasury.cash_reserve_days):
 			fixed += int(CompanyRules.centers[id].daily)
+	for phase in range(park.phases.size()):
+		if int(park.phases[phase].opened_on) > 0:
+			fixed += int(park.operations(phase, day).cost)
 	var booked_shortfall := 0 if month_closed else maxi(0, current_receivable_advance() - int(monthly_bill().net))
 	return fixed * int(CompanyRules.treasury.cash_reserve_days) + booked_shortfall + principal_due(last_closed_period() + 1)
 
@@ -819,6 +845,8 @@ func current_receivable_advance() -> int:
 func center_issue(id: String, financed := false) -> String:
 	if not historical_calendar or finished or month_closed or chapter() < 4 or not CompanyRules.centers.has(id):
 		return "第四章起可在经营日投资新算力中心。"
+	if id == "chengdu":
+		return "在成都园区规划中安排选址和建设。"
 	var site: Dictionary = CompanyRules.centers[id]
 	if int(company.centers.get(id, 0)) > 0:
 		return "该项目已开工。"
@@ -830,14 +858,22 @@ func center_issue(id: String, financed := false) -> String:
 	if financed:
 		if not company.centers.has(id):
 			return "请先用自有现金购地，再申请建设贷。"
-		if last_closed_period() < 2 or int(monthly_bill(last_closed_period()).net) + int(monthly_bill(last_closed_period() - 1).net) <= 0:
-			return "建设贷要求最近两期已结算的经营净额合计为正。"
+		var credit_issue := construction_underwriting_issue()
+		if not credit_issue.is_empty():
+			return credit_issue
 		investment -= construction_credit(id)
 	return "现金不足以支付投资。" if spendable_cash() <= investment else ""
 
 
 func construction_credit(id: String) -> int:
 	return floori(int(CompanyRules.centers[id].build) * float(CompanyRules.lending.construction.financed_percent) / 100.0)
+
+
+func construction_underwriting_issue() -> String:
+	var period := last_closed_period()
+	if period < 2 or int(monthly_bill(period).net) + int(monthly_bill(period - 1).net) <= 0:
+		return "建设贷要求最近两期已结算的经营净额合计为正。"
+	return ""
 
 
 func invest_center(id: String, financed := false) -> String:
@@ -859,6 +895,161 @@ func invest_center(id: String, financed := false) -> String:
 	else:
 		cash -= int(site.land)
 		company.centers[id] = 0
+	return ""
+
+
+func park_first_phase_online() -> bool:
+	var legacy_opening := int(company.centers.get("chengdu", 0))
+	return int(park.phases[0].opened_on) > 0 or (legacy_opening > 0 and day >= legacy_opening)
+
+
+func park_grid_capacity(phase: int) -> float:
+	var parcel := park.site()
+	if parcel.is_empty():
+		return 0.0
+	if phase == 0:
+		return float(parcel.grid_mw)
+	var first: Dictionary = CompanyRules.chengdu_park.designs.get(park.phases[0].design, {})
+	var committed := float(CompanyRules.chengdu_park.legacy_power_mw) if first.is_empty() else int(first.it_mw[0]) * float(first.pue)
+	return int(parcel.grid_mw) + int(parcel.upgrade_mw) - committed
+
+
+func park_land_cost(id: String) -> int:
+	var credit := park.reservation_paid if park.active_reservation(day) == id else 0
+	return int(CompanyRules.chengdu_park.sites[id].land) - credit
+
+
+func park_phase_issue(phase: int) -> String:
+	if not historical_calendar or chapter() < 4 or phase < 0 or phase >= park.phases.size():
+		return "第四章起可在经营日推进成都园区。"
+	if phase == 1 and (not listed() or not park_first_phase_online()):
+		return "公司上市且一期投运后，可以启动成都二期。"
+	if phase == 0 and company.centers.has("chengdu"):
+		return "原成都中心按已有方案运行。上市后可在原地扩建二期。"
+	if finished:
+		return "经营已结束。"
+	if month_closed:
+		return "本期账单已结算，进入下个月后可办理园区业务。"
+	if awareness < int(CompanyRules.centers.chengdu.awareness):
+		return "知名度达到 %d 后开放成都园区。" % int(CompanyRules.centers.chengdu.awareness)
+	return ""
+
+
+func park_action_issue(action: String, phase: int, choice: String) -> String:
+	var issue := park_phase_issue(phase)
+	if not issue.is_empty():
+		return issue
+	var terms := CompanyRules.chengdu_park
+	if action == "release":
+		return "" if phase == 0 and not park.active_reservation(day).is_empty() else "当前没有生效的地块保留。"
+	if action in ["reserve", "buy"]:
+		if phase != 0 or not park.site_id.is_empty() or not terms.sites.has(choice):
+			return "当前无法选择这块地。"
+		var reserved := park.active_reservation(day)
+		if not reserved.is_empty() and (action == "reserve" or reserved != choice):
+			return "请先完成或放弃当前地块保留。"
+		var price := park_land_cost(choice) if action == "buy" else int(terms.sites[choice].deposit)
+		return "可用现金不足以支付地款。" if spendable_cash() < price else ""
+	if park.site_id.is_empty():
+		return "请先买地。"
+	var project := park.phases[phase]
+	match action:
+		"grid":
+			if int(project.grid_on) > 0:
+				return "接电工程已签约。"
+			return "可用现金不足以支付接电费。" if spendable_cash() < park_grid_fee(phase) else ""
+		"design":
+			if int(project.grid_on) == 0 or int(project.started_on) > 0 or not project.tenant.is_empty() or not terms.designs.has(choice):
+				return "接电签约后可以选方案；开工或预租后锁定方案。"
+			if project.design == choice:
+				return "已经选用该方案。"
+			var design: Dictionary = terms.designs[choice]
+			return "供电容量不足，请选另一方案或地块。" if int(design.it_mw[phase]) * float(design.pue) > park_grid_capacity(phase) else ""
+		"prelease":
+			if project.design.is_empty() or not project.tenant.is_empty() or int(project.opened_on) > 0 or not terms.tenants.has(choice):
+				return "选定设计后、验收前可签一份预租。"
+			return ""
+		"extend":
+			if project.tenant.is_empty() or int(project.opened_on) > 0 or int(project.revised_on) > 0 or day > park.prelease_deadline(project) + int(terms.prelease_grace_days):
+				return "每份预租在失效或验收前可以改期一次。"
+			return ""
+		"cash", "loan":
+			if project.design.is_empty() or day < int(project.review_on) or int(project.started_on) > 0:
+				return "设计通过审查后才能开工。"
+			var advance := park_build_cost(phase)
+			if action == "loan":
+				var credit_issue := construction_underwriting_issue()
+				if not credit_issue.is_empty():
+					return credit_issue
+				advance -= park_construction_credit(phase)
+			return "可用现金不足以支付首期投入。" if spendable_cash() < advance else ""
+		"accept":
+			if int(project.started_on) == 0 or day < int(project.test_on) or int(project.opened_on) > 0:
+				return "土建、设备、接电与联调完成后可以验收。"
+			return ""
+	return "当前无法执行这项园区操作。"
+
+
+func park_grid_fee(phase: int) -> int:
+	var parcel := park.site()
+	return int(parcel.get("grid" if phase == 0 else "upgrade", 0))
+
+
+func park_build_cost(phase: int) -> int:
+	var design: Dictionary = CompanyRules.chengdu_park.designs.get(park.phases[phase].design, {})
+	return int(design.build[phase]) if not design.is_empty() else 0
+
+
+func park_construction_credit(phase: int) -> int:
+	return floori(park_build_cost(phase) * float(CompanyRules.lending.construction.financed_percent) / 100.0)
+
+
+func take_park_action(action: String, phase: int, choice := "") -> String:
+	var issue := park_action_issue(action, phase, choice)
+	if not issue.is_empty():
+		return issue
+	var terms := CompanyRules.chengdu_park
+	var project := park.phases[phase]
+	match action:
+		"reserve":
+			var parcel: Dictionary = terms.sites[choice]
+			park.reserved_id = choice
+			park.reserved_until = day + int(parcel.hold_days)
+			park.reservation_paid = int(parcel.deposit)
+			cash -= park.reservation_paid
+		"buy":
+			cash -= park_land_cost(choice)
+			park.site_id = choice
+			park.land_paid = int(terms.sites[choice].land)
+			park.clear_reservation()
+		"release":
+			park.clear_reservation()
+		"grid":
+			var parcel := park.site()
+			project.grid_paid = park_grid_fee(phase)
+			cash -= int(project.grid_paid)
+			project.grid_on = day + int(parcel.grid_days if phase == 0 else parcel.upgrade_days)
+		"design":
+			project.design = choice
+			project.review_on = day + int(terms.designs[choice].review_days)
+		"prelease":
+			project.tenant = choice
+			project.preleased_on = day
+		"extend":
+			project.revised_on = day
+		"cash", "loan":
+			park.construction_dates(phase, day)
+			var credit := park_construction_credit(phase) if action == "loan" else 0
+			project.cash_spent = park_build_cost(phase) - credit
+			cash -= int(project.cash_spent)
+			if credit > 0:
+				var bank: Dictionary = CompanyRules.lending.construction
+				var first := roundi(credit * float(terms.opening_draw_percent) / 100.0)
+				var last := roundi(credit * float(terms.acceptance_draw_percent) / 100.0)
+				lending.fund_construction(ChengduPark.LOAN_IDS[phase], credit, first, int(project.civil_on), 0, int(bank.annual_bps), int(bank.installments), last)
+		"accept":
+			project.opened_on = day
+			lending.release_construction_balance(ChengduPark.LOAN_IDS[phase], month() + 1)
 	return ""
 
 
@@ -1187,7 +1378,9 @@ func repay_working_loan(amount: int) -> String:
 
 func repay_construction_loan(id: String, amount: int) -> String:
 	var loan: Dictionary = lending.projects.get(id, {})
-	if finished or month_closed or loan.is_empty() or day < int(company.centers[id]) or amount <= 0 or amount > int(loan.balance):
+	var phase := ChengduPark.LOAN_IDS.find(id)
+	var opened_on := int(park.phases[phase].opened_on) if phase >= 0 else int(company.centers.get(id, 0))
+	if finished or month_closed or loan.is_empty() or opened_on == 0 or day < opened_on or amount <= 0 or amount > int(loan.balance):
 		return "投运后可提前偿还建设贷。"
 	if spendable_cash() < amount:
 		return "可用现金不足以还款。"
@@ -1877,6 +2070,17 @@ func forecast() -> Dictionary:
 				costs.center_cost += int(center.daily)
 				center_income += int(center.income)
 				client_revenue[center.name + " · 批发客户"] = int(center.income)
+		for phase in range(park.phases.size()):
+			var activity := park.operations(phase, day)
+			center_income += int(activity.prelease) + int(activity.spot)
+			costs.center_cost += int(activity.cost)
+			costs.park_prelease_penalty += int(activity.penalty)
+			if int(activity.prelease) > 0:
+				var tenant: Dictionary = CompanyRules.chengdu_park.tenants[park.phases[phase].tenant]
+				client_revenue[tenant.name] = int(client_revenue.get(tenant.name, 0)) + int(activity.prelease)
+			if int(activity.spot) > 0:
+				var client := "成都算力园区 · %s期批发" % ("一" if phase == 0 else "二")
+				client_revenue[client] = int(activity.spot)
 	var total := 0
 	for cost in costs.values():
 		total += int(cost)
@@ -1892,6 +2096,7 @@ func forecast() -> Dictionary:
 		"api_cost": costs.api_cost, "contract_penalty": costs.contract_penalty,
 		"center_income": center_income, "center_cost": costs.center_cost, "accountant_wages": costs.accountant_wages,
 		"factoring_fee": costs.factoring_fee, "partner_fee": costs.partner_fee,
+		"park_prelease_penalty": costs.park_prelease_penalty,
 		"noise": use.noise, "goodwill": use.goodwill, "kwh": use.kwh,
 	}
 

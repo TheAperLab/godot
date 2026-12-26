@@ -6,6 +6,7 @@ const HardwareMarket = preload("res://scripts/hardware_market.gd")
 const CompanyRules = preload("res://scripts/company_rules.gd")
 const Store = preload("res://scripts/save_store.gd")
 const CampaignStory = preload("res://scripts/campaign_story.gd")
+const ChengduPark = preload("res://scripts/chengdu_park.gd")
 var failures := 0
 
 
@@ -691,6 +692,10 @@ func verify_historical_campaign() -> void:
 	expect(route.advance_month(true).is_empty() and route.chapter() == 2, "The first transition and shared facility remain reachable")
 	expect(route.purchase_rack().is_empty() and route.lease(0).is_empty(), "Expand the hosted fleet")
 	for period in range(2, 25):
+		if period == 4:
+			var developer := Business.new()
+			expect(developer.restore_snapshot(route.snapshot()), "Chapter four can branch into park development from a normal save")
+			verify_chengdu_park(developer)
 		if period == Business.HISTORICAL_CHAPTER_STARTS[Business.REVIEW_CHAPTER - 1]:
 			expect(route.start_listing_review().is_empty(), "Listing preparation starts in January 2026")
 		while not route.awaiting_next_month() and not route.finished:
@@ -834,7 +839,7 @@ func verify_treasury(game: Business) -> void:
 
 
 func verify_construction_lending(game: Business) -> void:
-	var id := "chengdu"
+	var id := "guiyang"
 	game.awareness = 100
 	expect(not game.invest_center(id, true).is_empty() and game.invest_center(id).is_empty(), "The land must be bought with company cash before construction financing")
 	var cash_before := game.cash
@@ -844,14 +849,14 @@ func verify_construction_lending(game: Business) -> void:
 	var loan: Dictionary = game.lending.projects[id]
 	var start_drawn := int(loan.drawn)
 	var own_funds := int(CompanyRules.centers[id].build) - principal
-	expect(principal == 288_000 and start_drawn == 144_000 and game.cash == cash_before - own_funds, "The player pays 40 percent and the bank pays the contractor directly in stages")
-	expect(game.property_value() == value_before + own_funds + start_drawn and game.forecast().construction_interest == 35 and game.principal_due() == 0, "Work in progress includes amounts actually paid and accrues interest on the first draw only")
+	expect(principal == 432_000 and start_drawn == 216_000 and game.cash == cash_before - own_funds, "The player pays 40 percent and the bank pays the contractor directly in stages")
+	expect(game.property_value() == value_before + own_funds + start_drawn and game.forecast().construction_interest == 53 and game.principal_due() == 0, "Work in progress includes amounts actually paid and accrues interest on the first draw only")
 	var restored := Business.new()
 	expect(restored.restore_snapshot(game.snapshot()) and restored.lending.projects[id] == loan, "Funded construction and its tranche dates survive loading")
 	while restored.day < int(loan.second_draw_on):
 		run_campaign_day(restored)
 	expect(restored.cash == cash_before - own_funds and restored.lending.construction_balance() == principal, "The second draw pays only the contractor and does not increase unrestricted cash")
-	expect(restored.forecast().construction_interest == 70 and restored.property_value() == value_before + int(CompanyRules.centers[id].build), "Both actual draws accrue interest and are capitalized")
+	expect(restored.forecast().construction_interest == 105 and restored.property_value() == value_before + int(CompanyRules.centers[id].build), "Both actual draws accrue interest and are capitalized")
 	while restored.month() < int(loan.first_due_month) or not restored.month_closed:
 		if restored.awaiting_next_month():
 			expect(restored.settled_loan_payment(restored.month()).is_empty(), "No project principal is charged before the scheduled operating month")
@@ -859,8 +864,71 @@ func verify_construction_lending(game: Business) -> void:
 		else:
 			run_campaign_day(restored)
 	var payment := restored.settled_loan_payment(restored.month())
-	expect(payment.construction == {"due": 24_000, "paid": 24_000} and restored.outstanding_debt() == principal - 24_000, "Project principal is collected on the first operating installment date")
+	expect(payment.construction == {"due": 36_000, "paid": 36_000} and restored.outstanding_debt() == principal - 36_000, "Project principal is collected on the first operating installment date")
 	expect(restored.restore_snapshot(restored.snapshot()) and restored.settle().is_empty(), "Reloading a paid project installment cannot duplicate it")
+
+
+func verify_chengdu_park(game: Business) -> void:
+	game.awareness = 100
+	var previous := game.snapshot()
+	previous.erase("chengdu_park")
+	previous.company.centers.chengdu = 0
+	var earlier := Business.new()
+	expect(earlier.restore_snapshot(previous) and earlier.park.site_id == "east" and earlier.park.land_paid == 180_000, "An existing unbuilt land purchase can enter the new site workflow without buying land again")
+	expect(earlier.take_park_action("grid", 0).is_empty() and not earlier.take_park_action("design", 0, "liquid").is_empty(), "The smaller grid connection cannot support the higher density plan")
+	var starting_cash := game.cash
+	expect(not game.take_park_action("grid", 0).is_empty() and game.take_park_action("reserve", 0, "west").is_empty(), "Land must be controlled before the connection decision")
+	expect(game.take_park_action("buy", 0, "west").is_empty() and game.cash == starting_cash - 135_000, "The land deposit is credited exactly once")
+	expect(game.take_park_action("grid", 0).is_empty() and game.take_park_action("design", 0, "liquid").is_empty(), "West supports the higher density plan")
+	expect(game.take_park_action("prelease", 0, "studio").is_empty() and not game.take_park_action("loan", 0).is_empty(), "Preleasing can run alongside review, but financing waits for the review")
+	var project := game.park.phases[0]
+	operate_park_until(game, project.review_on)
+	expect(game.take_park_action("loan", 0).is_empty(), "Construction starts with the approved phase and first tranche")
+	var loan_id: String = ChengduPark.LOAN_IDS[0]
+	var loan: Dictionary = game.lending.projects[loan_id]
+	var approved := game.park_construction_credit(0)
+	expect(loan.drawn == roundi(approved * 0.30) and game.principal_due() == 0, "The loan draws 30 percent at groundbreaking and remains interest-only")
+	var restored := Business.new()
+	expect(restored.restore_snapshot(game.snapshot()), "A permit, signed prelease and staged loan can be resumed together")
+	operate_park_until(restored, project.civil_on)
+	expect(restored.lending.projects[loan_id].drawn == approved - roundi(approved * 0.30), "Civil completion releases the middle tranche once")
+	expect(not restored.take_park_action("accept", 0).is_empty(), "Civil completion alone cannot trigger handover")
+	operate_park_until(restored, project.test_on)
+	var bill := restored.forecast()
+	expect(bill.park_prelease_penalty > 0 and bill.center_income == 0, "A late energization delays rental income and causes a prelease penalty before handover")
+	var negotiated := Business.new()
+	expect(negotiated.restore_snapshot(restored.snapshot()) and negotiated.take_park_action("extend", 0).is_empty(), "A delayed phase can trade rent for an extended delivery deadline before the customer walks away")
+	expect(negotiated.forecast().park_prelease_penalty == 0 and not negotiated.take_park_action("extend", 0).is_empty(), "A revised contract stops new penalties and cannot be revised repeatedly")
+	expect(restored.take_park_action("accept", 0).is_empty() and not restored.take_park_action("accept", 0).is_empty(), "Completed power, equipment and commissioning enable one handover")
+	expect(restored.lending.projects[loan_id].drawn == approved and restored.lending.projects[loan_id].first_due_month == restored.month() + 1, "The final tranche lands at handover and starts principal in the next operating month")
+	expect(restored.forecast().park_prelease_penalty == 0 and restored.forecast().center_income > 0 and restored.park.operations(0, restored.day).prelease > 0, "An operating hall earns prelease and incremental spot revenue")
+	expect(not restored.take_park_action("grid", 1).is_empty() and not restored.center_issue("singapore").is_empty(), "Both expansion paths require listing")
+	while (restored.month() < restored.listing_month() or not restored.month_closed) and not restored.finished:
+		if restored.awaiting_next_month():
+			restored.advance_month(false)
+		elif restored.chapter() >= Business.REVIEW_CHAPTER and restored.review_started_on == 0:
+			restored.start_listing_review()
+		else:
+			run_campaign_day(restored)
+	expect(restored.submit_financials().is_empty() and restored.complete_listing(0).is_empty() and restored.advance_month(false).is_empty(), "The park route can continue through the real IPO and reach post-listing investment")
+	var expansion_cash := restored.cash
+	expect(restored.center_issue("singapore").is_empty() and restored.take_park_action("grid", 1).is_empty() and restored.cash < expansion_cash, "After listing the player can choose an overseas plot or spend the same cash on phase-two power")
+	expect(restored.restore_snapshot(restored.snapshot()) and restored.take_park_action("design", 1, "liquid").is_empty(), "Phase two tracks the shared land without charging for it again and preserves both timelines")
+	var first_opening := int(restored.park.phases[0].opened_on)
+	var expansion := restored.park.phases[1]
+	operate_park_until(restored, expansion.review_on)
+	expect(restored.take_park_action("loan", 1).is_empty() and restored.lending.projects.has(ChengduPark.LOAN_IDS[1]), "Phase two can draw its own construction loan")
+	if int(expansion.started_on) > 0:
+		operate_park_until(restored, expansion.test_on)
+		expect(restored.take_park_action("accept", 1).is_empty() and int(restored.park.phases[0].opened_on) == first_opening, "Phase two opens without interrupting phase one")
+
+
+func operate_park_until(game: Business, end_day: int) -> void:
+	while game.day < end_day and not game.finished:
+		if game.awaiting_next_month():
+			game.advance_month(false)
+		else:
+			run_campaign_day(game)
 
 
 func market_model_id(name: String) -> int:
