@@ -59,25 +59,7 @@ const LISTING_OFFERS := [
 	{"name": "扩大募资", "proceeds": 600_000, "cash": 500_000, "profit": 350_000, "concentration": 35},
 ]
 
-const HARDWARE := [
-	{"key": "a100", "name": "A100 80GB", "vram": 80, "speed": 20, "parallel": 12, "rent": 6_000, "price": 69_000, "maintenance": 500, "sale_site": Site.SHARED, "idle_kw": 0.17, "load_kw": 0.42, "idle_db": 38, "load_db": 47},
-	{"key": "h100", "name": "H100", "vram": 80, "speed": 34, "parallel": 27, "rent": 8_500, "price": 138_000, "maintenance": 950, "sale_site": Site.SHARED, "idle_kw": 0.24, "load_kw": 0.64, "idle_db": 43, "load_db": 54},
-	{"key": "mi300", "name": "MI300", "vram": 192, "speed": 42, "parallel": 42, "rent": 12_000, "price": 176_000, "maintenance": 1_250, "sale_site": Site.PARK, "idle_kw": 0.33, "load_kw": 0.86, "idle_db": 49, "load_db": 61},
-	{"key": "h800", "name": "H800", "vram": 80, "speed": 32, "parallel": 21, "rent": 0, "price": 108_000, "maintenance": 800, "sale_site": Site.SHARED, "idle_kw": 0.24, "load_kw": 0.60, "idle_db": 43, "load_db": 53},
-	{"key": "b200", "name": "B200", "vram": 192, "speed": 55, "parallel": 53, "rent": 0, "price": 248_000, "maintenance": 1_700, "sale_site": Site.PARK, "idle_kw": 0.39, "load_kw": 1.08, "idle_db": 51, "load_db": 63},
-	{"key": "b300", "name": "B300", "vram": 288, "speed": 68, "parallel": 69, "rent": 0, "price": 365_000, "maintenance": 2_400, "sale_site": Site.FULL, "idle_kw": 0.48, "load_kw": 1.38, "idle_db": 53, "load_db": 65},
-	{"key": "rtx5090", "name": "RTX 5090", "vram": 32, "speed": 34, "parallel": 20, "rent": 0, "price": 49_000, "maintenance": 720, "sale_site": Site.HOME, "idle_kw": 0.18, "load_kw": 0.58, "idle_db": 41, "load_db": 56},
-	{"key": "rx9070xt", "name": "RX 9070 XT", "vram": 16, "speed": 22, "parallel": 13, "rent": 0, "price": 26_000, "maintenance": 410, "sale_site": Site.HOME, "idle_kw": 0.14, "load_kw": 0.32, "idle_db": 37, "load_db": 50},
-	{"key": "rtx5060ti", "name": "RTX 5060 Ti 16GB", "vram": 16, "speed": 18, "parallel": 11, "rent": 0, "price": 18_000, "maintenance": 320, "sale_site": Site.HOME, "idle_kw": 0.11, "load_kw": 0.20, "idle_db": 36, "load_db": 46},
-	{"key": "r9700", "name": "Radeon AI PRO R9700", "vram": 32, "speed": 28, "parallel": 22, "rent": 0, "price": 42_000, "maintenance": 590, "sale_site": Site.HOME, "idle_kw": 0.16, "load_kw": 0.33, "idle_db": 38, "load_db": 50},
-	{"key": "rtxpro6000", "name": "RTX PRO 6000 Blackwell", "vram": 96, "speed": 41, "parallel": 35, "rent": 0, "price": 134_000, "maintenance": 1_070, "sale_site": Site.SHARED, "idle_kw": 0.22, "load_kw": 0.62, "idle_db": 42, "load_db": 56},
-	{"key": "mi350x", "name": "Instinct MI350X", "vram": 288, "speed": 62, "parallel": 59, "rent": 0, "price": 286_000, "maintenance": 1_950, "sale_site": Site.PARK, "idle_kw": 0.43, "load_kw": 1.00, "idle_db": 51, "load_db": 63},
-	{"key": "mi355x", "name": "Instinct MI355X", "vram": 288, "speed": 73, "parallel": 74, "rent": 0, "price": 392_000, "maintenance": 2_650, "sale_site": Site.FULL, "idle_kw": 0.49, "load_kw": 1.40, "idle_db": 54, "load_db": 65},
-	{"key": "rtxpro5000", "name": "RTX PRO 5000 72GB", "vram": 72, "speed": 36, "parallel": 31, "rent": 0, "price": 94_000, "maintenance": 880, "sale_site": Site.SHARED, "idle_kw": 0.18, "load_kw": 0.33, "idle_db": 39, "load_db": 51},
-	{"key": "rtxpro6000server", "name": "RTX PRO 6000 Server", "vram": 96, "speed": 45, "parallel": 42, "rent": 0, "price": 164_000, "maintenance": 1_230, "sale_site": Site.SHARED, "idle_kw": 0.24, "load_kw": 0.64, "idle_db": 45, "load_db": 59},
-	{"key": "arcb70", "name": "Arc Pro B70", "vram": 32, "speed": 27, "parallel": 21, "rent": 0, "price": 35_000, "maintenance": 480, "sale_site": Site.HOME, "idle_kw": 0.14, "load_kw": 0.31, "idle_db": 37, "load_db": 49},
-	{"key": "mi350p", "name": "Instinct MI350P", "vram": 144, "speed": 49, "parallel": 46, "rent": 0, "price": 226_000, "maintenance": 1_480, "sale_site": Site.PARK, "idle_kw": 0.27, "load_kw": 0.68, "idle_db": 46, "load_db": 57},
-]
+static var HARDWARE: Array[Dictionary] = HardwareMarket.cards
 
 const CREWS := [
 	{"name": "老板亲自调度", "hire": 0, "wage": 0, "limit": 0, "deals": 0, "training": false},
@@ -263,9 +245,9 @@ func restore_snapshot(state: Dictionary) -> bool:
 	if before_listing and day == previous_final_day and month_closed and cash > 0 and finished and end_reason == "complete":
 		finished = false
 		end_reason = ""
-	if leased.size() == CLASSIC_CARD_COUNT:
+	if leased.size() >= CLASSIC_CARD_COUNT and leased.size() < HARDWARE.size():
 		for entries in [owned, bought_on, installed, jobs]:
-			if entries.size() != CLASSIC_CARD_COUNT:
+			if entries.size() != leased.size():
 				return false
 		extend_fleet()
 	return valid_snapshot()
@@ -1051,9 +1033,9 @@ func purchase_price(slot: int, used := false) -> int:
 
 
 func purchase_site(slot: int) -> int:
-	if historical_calendar and HARDWARE[slot].key == "a100":
-		return Site.HOME
-	return int(HARDWARE[slot].sale_site)
+	var card: Dictionary = HARDWARE[slot]
+	var site: String = card.get("historical_sale_site", card.sale_site) if historical_calendar else card.sale_site
+	return Site[site.to_upper()]
 
 
 func purchase_issue(slot: int, used := false) -> String:
@@ -1092,8 +1074,7 @@ func resale_value(slot: int) -> int:
 	if not owned[slot]:
 		return 0
 	if historical_calendar:
-		var condition := maxf(54.0, 88.0 - maxi(0, day - bought_on[slot]) / 3.0)
-		return floori(purchase_price(slot, true) * condition / 100.0)
+		return HardwareMarket.resale_price(purchase_price(slot, true), day - bought_on[slot])
 	return floori(int(HARDWARE[slot].price) * maxi(45, 76 - (day - bought_on[slot])) / 100.0)
 
 

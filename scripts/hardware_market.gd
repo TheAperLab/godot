@@ -1,35 +1,53 @@
 extends RefCounted
 
 const ModelMarket = preload("res://scripts/model_market.gd")
+const CATALOGUE_PATH := "res://data/hardware_stock.json"
 
-# Earlier cards were already in circulation when the historical calendar begins.
-const OPENING_USED := ["a100", "h100", "mi300", "h800"]
-const STOCK := [
-	["a100", "h100", "mi300"],
-	["a100", "rtx5090", "rx9070xt"],
-	["h800", "rtx5060ti", "rtx5090", "b200"],
-	["r9700", "rtxpro6000", "mi350x", "b300"],
-	["r9700", "h100", "rtxpro5000", "mi355x", "b200"],
-	["rtx5060ti", "rtxpro6000server", "mi350x", "b300"],
-	["arcb70", "rtxpro6000", "mi355x"],
-	["rtx5090", "r9700", "mi350p", "rtxpro5000", "b300"],
-]
-const STOCK_REPEAT_START := 4
-const PRODUCT_DATES := {
-	"a100": "2025-01-01", "h100": "2025-01-01", "mi300": "2025-01-01", "h800": "2025-01-01",
-	"rtx5090": "2025-01-30", "rx9070xt": "2025-03-06", "rtx5060ti": "2025-04-16",
-	"b200": "2025-05-23", "rtxpro6000": "2025-03-18",
-	"r9700": "2025-07-23", "b300": "2025-08-15",
-	"mi350x": "2025-09-30", "mi355x": "2025-10-27", "rtxpro5000": "2025-10-21",
-	"rtxpro6000server": "2026-01-29", "arcb70": "2026-04-30", "mi350p": "2026-09-14",
-}
-# Replacement supply is compared among cards bought for similar jobs.
-const SEGMENTS := {
-	"a100": 0, "rtx5090": 0, "rx9070xt": 0, "rtx5060ti": 0, "r9700": 0, "arcb70": 0,
-	"h100": 1, "h800": 1, "rtxpro6000": 1, "rtxpro6000server": 1, "rtxpro5000": 1,
-	"mi300": 2, "b200": 2, "mi350p": 2,
-	"b300": 3, "mi350x": 3, "mi355x": 3,
-}
+static var cards: Array[Dictionary] = []
+static var cards_by_key := {}
+static var stock: Array = []
+static var first_stock := {}
+static var repeat_from_quarter := -1
+static var used_pricing := {}
+
+
+static func _static_init() -> void:
+	var manifest: Variant = JSON.parse_string(FileAccess.get_file_as_string(CATALOGUE_PATH))
+	if not manifest is Dictionary or not _load_catalogue(manifest):
+		push_error("Cannot load the hardware market catalogue: " + CATALOGUE_PATH)
+
+
+static func _load_catalogue(manifest: Dictionary) -> bool:
+	if not manifest.get("cards") is Array or not manifest.get("stock") is Array or not manifest.get("used_pricing") is Dictionary:
+		return false
+	for card in manifest.cards:
+		if not card is Dictionary or not card.get("key") is String or card.get("slot") != cards.size() or cards_by_key.has(card.key):
+			return false
+		for field in ["vram", "speed", "parallel", "rent", "price", "maintenance", "idle_db", "load_db"]:
+			if not card.get(field) is float:
+				return false
+			card[field] = int(card[field])
+		cards.append(card)
+		cards_by_key[card.key] = card
+
+	for batch in manifest.stock:
+		var quarter := stock.size()
+		var start := ModelMarket.date_label(ModelMarket.month_start(3 * quarter + 1))
+		if not batch is Dictionary or batch.get("start") != start or not batch.get("cards") is Array:
+			return false
+		var available: Array[String] = []
+		for key in batch.cards:
+			if not cards_by_key.has(key) or available.has(key):
+				return false
+			if String(cards_by_key[key].in_market_since) <= start:
+				available.append(key)
+				if not first_stock.has(key):
+					first_stock[key] = quarter
+		stock.append(available)
+		if start == manifest.get("repeat_from"):
+			repeat_from_quarter = quarter
+	used_pricing = manifest.used_pricing
+	return not cards.is_empty() and repeat_from_quarter >= 0 and float(used_pricing.get("resale_days_per_point", 0)) > 0
 
 
 static func quarter_index(day: int) -> int:
@@ -40,33 +58,33 @@ static func quarter_index(day: int) -> int:
 
 static func stock_on(day: int) -> Array:
 	var quarter := quarter_index(day)
-	if quarter < 0:
+	if quarter < 0 or repeat_from_quarter < 0:
 		return []
-	if quarter >= STOCK.size():
-		quarter = STOCK_REPEAT_START + (quarter - STOCK_REPEAT_START) % (STOCK.size() - STOCK_REPEAT_START)
-	var start := ModelMarket.date_label(ModelMarket.quarter_start(day))
-	return STOCK[quarter].filter(func(key: String) -> bool: return String(PRODUCT_DATES[key]) <= start)
+	if quarter >= stock.size():
+		quarter = repeat_from_quarter + (quarter - repeat_from_quarter) % (stock.size() - repeat_from_quarter)
+	return stock[quarter]
 
 
 static func used_available(key: String, day: int) -> bool:
-	return OPENING_USED.has(key) or first_stock_quarter(key) < quarter_index(day)
-
-
-static func first_stock_quarter(key: String) -> int:
-	for quarter in range(STOCK.size()):
-		if STOCK[quarter].has(key) and String(PRODUCT_DATES[key]) <= ModelMarket.date_label(ModelMarket.month_start(3 * quarter + 1)):
-			return quarter
-	return STOCK.size()
+	return bool(cards_by_key[key].get("used_at_opening", false)) or int(first_stock.get(key, stock.size())) < quarter_index(day)
 
 
 static func used_price(key: String, reference_price: int, day: int) -> int:
-	var stock := stock_on(day)
-	var age := maxi(0, quarter_index(day) - first_stock_quarter(key))
-	var reference_date: String = PRODUCT_DATES[key]
+	var current_stock := stock_on(day)
+	var age := maxi(0, quarter_index(day) - int(first_stock.get(key, stock.size())))
+	var card: Dictionary = cards_by_key[key]
 	var new_substitutes := 0
-	for newcomer: String in stock:
-		if SEGMENTS[newcomer] == SEGMENTS[key] and String(PRODUCT_DATES[newcomer]) > reference_date:
+	for newcomer: String in current_stock:
+		var competing_card: Dictionary = cards_by_key[newcomer]
+		if competing_card.segment == card.segment and String(competing_card.in_market_since) > String(card.in_market_since):
 			new_substitutes += 1
-	var scarcity := 0 if stock.has(key) else 12
-	var rate := clampi(80 - mini(19, age * 3) + scarcity - mini(18, new_substitutes * 8), 52, 94)
+	var scarcity := 0 if current_stock.has(key) else int(used_pricing.scarcity_premium)
+	var age_discount := mini(int(used_pricing.max_age_discount), age * int(used_pricing.age_discount_per_quarter))
+	var substitute_discount := mini(int(used_pricing.max_substitute_discount), new_substitutes * int(used_pricing.substitute_discount_per_card))
+	var rate := clampi(int(used_pricing.base_percent) - age_discount + scarcity - substitute_discount, int(used_pricing.min_quote_percent), int(used_pricing.max_quote_percent))
 	return roundi(reference_price * rate / 100.0)
+
+
+static func resale_price(used_quote: int, age: int) -> int:
+	var condition := maxf(float(used_pricing.resale_min_percent), float(used_pricing.resale_start_percent) - maxi(0, age) / float(used_pricing.resale_days_per_point))
+	return floori(used_quote * condition / 100.0)

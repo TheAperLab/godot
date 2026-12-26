@@ -647,8 +647,8 @@ func add_hardware_row(parent: VBoxContainer, slot: int) -> void:
 			state.add_child(words("%s · 利用率 %d%% · %s" % [text, roundi(100.0 * game.device_utilization(slot)), job.order.title], 10, MUTED))
 	else:
 		var availability := "待租用" if int(hardware.rent) > 0 else "限购买"
-		if int(hardware.rent) == 0 and game.location < int(hardware.sale_site):
-			availability = "%s解锁" % Business.LOCATIONS[hardware.sale_site].name
+		if int(hardware.rent) == 0 and game.location < game.purchase_site(slot):
+			availability = "%s解锁" % Business.LOCATIONS[game.purchase_site(slot)].name
 		state.add_child(words("%s · 满载 %d dBA" % [availability, hardware.load_db], 11, MUTED))
 	if game.finished:
 		return
@@ -1420,7 +1420,7 @@ func show_classic_hardware_market() -> void:
 	content.add_child(paragraph("租用与维护按天计费，月末结算。每张计算卡需要一台机柜。设备买入即时付款，空闲时可以按折旧价卖出。"))
 	for slot in range(Business.CLASSIC_CARD_COUNT):
 		var card: Dictionary = Business.HARDWARE[slot]
-		var description := "购入 %s · %s解锁" % [money(card.price), Business.LOCATIONS[card.sale_site].name]
+		var description := "购入 %s · %s解锁" % [money(card.price), Business.LOCATIONS[game.purchase_site(slot)].name]
 		if game.owned[slot]:
 			description = "自有 · 当前卖价 %s" % money(game.resale_value(slot))
 		elif game.leased[slot]:
