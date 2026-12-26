@@ -594,6 +594,9 @@ func verify_quarterly_deployment() -> void:
 
 func verify_quarterly_hardware_market() -> void:
 	var game := Business.new()
+	for card in Business.HARDWARE:
+		var sprite := "res://assets/gpu_%s.png" % card.key
+		expect(ResourceLoader.exists(sprite, "Texture2D"), "Every market SKU has an importable sprite: %s" % card.name)
 	var a100 := hardware_slot("a100")
 	var h100 := hardware_slot("h100")
 	var rtx5090 := hardware_slot("rtx5090")

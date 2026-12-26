@@ -53,6 +53,7 @@ var yard_view: YardView
 var focused_slot := 0
 var normal_font: Font
 var strong_font: Font
+var gpu_textures: Dictionary[int, Texture2D] = {}
 
 
 func _ready() -> void:
@@ -614,8 +615,7 @@ func add_hardware_row(parent: VBoxContainer, slot: int) -> void:
 	shell.add_child(inset)
 	var details := row(9)
 	inset.add_child(details)
-	var accent := GREEN if online else MUTED
-	details.add_child(glyph("rack", NAV_INK, accent, 36))
+	details.add_child(gpu_preview(slot, Vector2(80, 52)))
 	var identity := column(2)
 	identity.custom_minimum_size.x = 116
 	identity.size_flags_vertical = Control.SIZE_SHRINK_CENTER
@@ -1627,7 +1627,7 @@ func show_configuration(slot: int) -> void:
 	var hardware: Dictionary = Business.HARDWARE[slot]
 	var content := open_dialog("配置 " + String(hardware.name), 490)
 	var terms := "自有，每天维护 %s" % money(hardware.maintenance) if game.owned[slot] else "租用，每天 %s" % money(hardware.rent)
-	content.add_child(paragraph("%d GB 显存 · %s。切换模型即时生效。" % [hardware.vram, terms]))
+	add_gpu_summary(content, slot, Vector2(96, 62), "%d GB 显存 · %s。切换模型即时生效。" % [hardware.vram, terms])
 	var occupied := not game.jobs[slot].is_empty()
 	if occupied:
 		content.add_child(paragraph("设备有已派发的任务，完成任务或撤单后可修改配置。", 13, ORANGE))
@@ -1710,7 +1710,7 @@ func show_hardware_market(tab := HardwareTab.STOCK) -> void:
 	if slots.is_empty():
 		content.add_child(paragraph("本季暂无可交易的设备。"))
 		return
-	var entries := add_scroll_list(content, minf(374, 59.0 * slots.size() + 4))
+	var entries := add_scroll_list(content, minf(400, 66.0 * slots.size() + 4))
 	for slot in slots:
 		var card: Dictionary = Business.HARDWARE[slot]
 		var price := money(game.purchase_price(slot, tab == HardwareTab.USED))
@@ -1729,8 +1729,7 @@ func show_hardware_market(tab := HardwareTab.STOCK) -> void:
 			details += " · 租用中"
 		elif tab != HardwareTab.RENT and game.location < site:
 			details += " · 需%s" % Business.LOCATIONS[site].name
-		var entry := dialog_choice(entries, "%s    %s\n%s" % [card.name, price, details], game.owned[slot])
-		entry.custom_minimum_size.y = 53
+		var entry := gpu_market_choice(entries, slot, "%s    %s\n%s" % [card.name, price, details])
 		entry.pressed.connect(show_trade.bind(slot, tab))
 
 
@@ -1744,14 +1743,55 @@ func show_classic_hardware_market() -> void:
 			description = "自有 · 当前卖价 %s" % money(game.resale_value(slot))
 		elif game.leased[slot]:
 			description = "租用中 · 买断 %s" % money(card.price)
-		var entry := dialog_choice(content, "%s   ·   %d GB   ·   %s" % [card.name, card.vram, description], game.owned[slot])
+		var entry := gpu_market_choice(content, slot, "%s\n%d GB · %s" % [card.name, card.vram, description])
 		entry.pressed.connect(show_trade.bind(slot))
+
+
+func gpu_texture(slot: int) -> Texture2D:
+	if not gpu_textures.has(slot):
+		var path := "res://assets/gpu_%s.png" % Business.HARDWARE[slot].key
+		if ResourceLoader.exists(path, "Texture2D"):
+			gpu_textures[slot] = load(path) as Texture2D
+	return gpu_textures.get(slot)
+
+
+func gpu_preview(slot: int, preview_size: Vector2) -> TextureRect:
+	var preview := TextureRect.new()
+	preview.texture = gpu_texture(slot)
+	preview.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	preview.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	preview.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	preview.custom_minimum_size = preview_size
+	preview.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	preview.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	return preview
+
+
+func gpu_market_choice(parent: VBoxContainer, slot: int, label: String) -> Button:
+	var entry := dialog_choice(parent, label, game.owned[slot])
+	entry.custom_minimum_size.y = 60
+	entry.icon = gpu_texture(slot)
+	entry.expand_icon = true
+	entry.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	entry.add_theme_constant_override("icon_max_width", 80)
+	entry.add_theme_constant_override("h_separation", 12)
+	return entry
+
+
+func add_gpu_summary(parent: VBoxContainer, slot: int, preview_size: Vector2, description: String) -> void:
+	var summary := row(12)
+	parent.add_child(summary)
+	summary.add_child(gpu_preview(slot, preview_size))
+	var specs := paragraph(description)
+	specs.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	specs.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	summary.add_child(specs)
 
 
 func show_trade(slot: int, tab := HardwareTab.STOCK) -> void:
 	var card: Dictionary = Business.HARDWARE[slot]
 	var content := open_dialog(String(card.name) + " · 设备交易", 483)
-	content.add_child(paragraph("%d GB 显存 · 基础裸卡吞吐 %d。所有价格和指标均为游戏数值。" % [card.vram, int(card.speed) * 5]))
+	add_gpu_summary(content, slot, Vector2(160, 104), "%d GB 显存 · 基础裸卡吞吐 %d。所有价格和指标均为游戏数值。" % [card.vram, int(card.speed) * 5])
 	if not game.historical_calendar:
 		ledger_pair(content, "购入价", money(card.price), INK)
 	ledger_pair(content, "自有维护费 / 天", money(card.maintenance), MUTED)

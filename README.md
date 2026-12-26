@@ -55,7 +55,7 @@ python -m http.server 8000 --bind 127.0.0.1 --directory ./compute-yard-web
 
 ## 美术
 
-[家中机房](assets/home.webp)、[托管机房](assets/datacenter.webp)、[通用服务器](assets/server.png)和独立的计算卡插画由内置 ImageGen 生成。计算卡素材为 [A100 80GB](assets/gpu_a100.png)、[H100](assets/gpu_h100.png)、[MI300](assets/gpu_mi300.png)、[H800](assets/gpu_h800.png)、[B200](assets/gpu_b200.png)和 [B300](assets/gpu_b300.png)。字体为 Noto Sans CJK SC 的子集，见[字体许可](assets/OFL.txt)。
+[家中机房](assets/home.webp)、[托管机房](assets/datacenter.webp)、[通用服务器](assets/server.png)和计算卡插画由内置 ImageGen 生成。显卡目录的 17 个型号各有透明背景的像素插画。现货、二手、租用、交易和设备面板共享同一份型号插画。字体为 Noto Sans CJK SC 的子集，见[字体许可](assets/OFL.txt)。
 
 <details>
 <summary>美术生成提示词</summary>
@@ -70,12 +70,7 @@ python -m http.server 8000 --bind 127.0.0.1 --directory ./compute-yard-web
 
 **计算卡设备插画**
 
-> Use case product-mockup. One isolated accelerator. Original illustrative gaming asset for a hardware management sim. Three-quarter product-render view photographed in soft industrial studio light, neutral cool charcoal, a few muted copper-orange accents. Center object with padding, device silhouette immediately readable at 64 px, realistic mechanical materials. Actual transparent alpha background. No floor, drop shadow, surrounding objects, text, watermark, brands or logos.
-
-- A100 80GB 提示包含石墨色被动散热器、狭长通风口和金色 PCIe 接口。
-- H100 提示包含银灰色外壳、纵向散热筋和铜色散热片。
-- MI300 提示包含正方形深色 OAM 电路板、铜银色散热片和深色 HBM 封装。
-- H800 使用带银色条纹的被动 PCIe 散热外壳。B200 使用双裸片和铜色切角的扁平 OAM 模块。B300 使用更方、更厚的 OAM 模组、双深色裸片和八块小型铜色内存。三张图都采用三分之四俯视、工业金属材质、少量铜橙高光和透明背景，画面只有硬件本体。
+> Isolated transparent sprites for an original pixel-art computer workshop. Match a three-quarter overhead perspective, clean 16-bit pixel clusters, graphite outlines, warm silver highlights and copper contacts. Use the board shape, cooling fins, fan layout and accent colors to distinguish models at thumbnail size. Keep each object inside its own grid cell without labels, logos, scenery or shadows.
 
 **家中机房**
 
