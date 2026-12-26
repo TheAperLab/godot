@@ -5,6 +5,7 @@ const ModelMarket = preload("res://scripts/model_market.gd")
 const HardwareMarket = preload("res://scripts/hardware_market.gd")
 const CompanyRules = preload("res://scripts/company_rules.gd")
 const Store = preload("res://scripts/save_store.gd")
+const CampaignStory = preload("res://scripts/campaign_story.gd")
 var failures := 0
 
 
@@ -341,6 +342,10 @@ func verify_campaign() -> void:
 	expect(staying.advance_month(false).is_empty() and staying.location == Business.Site.HOME and staying.rack_limit() == 2 and staying.quiet, "Staying keeps the household capacity and quiet mode")
 	expect(moving.advance_month(true).is_empty() and moving.location == Business.Site.SHARED and moving.rack_limit() == Business.HOSTED_RACK_LIMIT, "Moving opens the hosted capacity")
 	expect(staying.cash == game.cash and moving.cash == game.cash - signing_fee, "Only moving pays a signing fee")
+	expect(CampaignStory.recap(staying, 2) == CampaignStory.scenes.chapter_two.home and CampaignStory.recap(moving, 2) == CampaignStory.scenes.chapter_two.hosted, "The story records both opening location choices before the first day settles")
+	var later_move := Business.new(false)
+	expect(later_move.restore_snapshot(staying.snapshot()) and later_move.sign_location(Business.Site.SHARED).is_empty(), "A saved home route can move later")
+	expect(CampaignStory.recap(later_move, 2) == CampaignStory.scenes.chapter_two.home, "A later move does not rewrite the original chapter choice")
 	for route in [staying, moving]:
 		expect(route.chapter() == 2 and route.day_of_month() == 1 and route.monthly_bill().costs == 0 and route.monthly_bill(1) == closing.month_bill, "Chapter two opens a fresh ledger and keeps the first month's bill")
 		expect(route.racks == game.racks and route.leased == game.leased and route.installed == game.installed and route.customers == game.customers and route.delivered == game.delivered, "Both routes carry devices, deployment and customers")
@@ -369,6 +374,7 @@ func verify_campaign() -> void:
 			expect(staying.long_contract_slot_issue(1).is_empty(), "The offer remains available through the last eligible day")
 		run_campaign_day(staying)
 	expect(staying.awaiting_next_month() and staying.monthly_bill().long_contract_income == 0, "Staying home and taking only spot orders can reach chapter four")
+	expect(CampaignStory.recap(staying, 3) == CampaignStory.scenes.chapter_three.spot and CampaignStory.recap(moving, 3).contains("20 天按约交付"), "The contract recap reflects the route and actual delivery days")
 	verify_legacy_chapter_end(staying)
 	verify_listing(staying, false)
 	verify_listing(moving, true)

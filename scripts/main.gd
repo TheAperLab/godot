@@ -3,6 +3,7 @@ extends Control
 const Business = preload("res://scripts/business.gd")
 const ModelMarket = preload("res://scripts/model_market.gd")
 const CompanyRules = preload("res://scripts/company_rules.gd")
+const CampaignStory = preload("res://scripts/campaign_story.gd")
 const YardView = preload("res://scripts/yard_view.gd")
 const SaveStore = preload("res://scripts/save_store.gd")
 
@@ -948,7 +949,7 @@ func show_first_delivery(results: Array) -> void:
 		if result.text == "已交付":
 			content.add_child(words("客户：%s" % result.title, 15, INK, true))
 			break
-	story_line(content, LIN_LAN, "刚收到交付确认。下次有人问我，谁能把活按时跑完，我就把你的联系方式给他。")
+	story_line(content, LIN_LAN, "把这张交付单留着，尤其是交付时间。下次有人差一晚的算力，我就把你的联系方式给他。")
 	content.add_child(paragraph("客户的费用已经记入账本。订单每天交付，收入和经营开支在月末统一收付。"))
 	var ledger := action("查看账本", "default")
 	ledger.pressed.connect(show_ledger)
@@ -1027,11 +1028,12 @@ func begin_second_chapter(move_to_shared: bool) -> void:
 func show_second_chapter_brief() -> void:
 	var home := game.location == Business.Site.HOME
 	var content := open_dialog("第二章 · %s" % ("把两台用好" if home else "第一次扩容"), 528, false)
+	add_chapter_recap(content, 1)
 	if home:
-		story_line(content, XU_ZHOU, "看见你还在楼下。两台机柜一起忙，楼板都跟着嗡。真要接大活，咱们先想个办法。")
+		story_line(content, XU_ZHOU, CampaignStory.scenes.chapter_two.home_scene)
 		content.add_child(paragraph("留在家里省下场租，两台机柜要优先留给回报合适的单子。静音能缓解投诉，吞吐也会下降。"))
 	else:
-		story_line(content, ZHOU_HENG, "门禁卡给你，你的机柜可以直接入场。这里还有空位，上新设备之前先算算，这个月靠什么把租金赚回来。")
+		story_line(content, ZHOU_HENG, CampaignStory.scenes.chapter_two.hosted_scene)
 		content.add_child(paragraph("托管场地最多可放六台机柜。符合条件后可以接并发订单，场租和电费会一起记入账本。"))
 	var onward := action("开始第二章", "primary")
 	onward.pressed.connect(finish_chapter_brief)
@@ -1093,7 +1095,8 @@ func treasury_arrival_notice() -> String:
 
 func show_third_chapter_brief() -> void:
 	var content := open_dialog(CHAPTER_TITLES[2], 552, false)
-	story_line(content, LIN_LAN, "青禾有几组片子同时开工。我们想把机器包下来，连续跑完这批活。你要是更看好散单，我过几天再找别人。")
+	add_chapter_recap(content, 2)
+	story_line(content, LIN_LAN, CampaignStory.scenes.chapter_three.scene)
 	content.add_child(paragraph("长约每天 %s，连续占用一张卡 %d 天，费用月末统一结算。你也可以保留所有机位接散单。" % [
 		money(Business.LONG_CONTRACT_RATE), Business.LONG_CONTRACT_DAYS
 	]))
@@ -1246,10 +1249,11 @@ func show_later_month_end() -> void:
 
 func show_later_chapter_brief() -> void:
 	var content := open_dialog(CHAPTER_TITLES[game.chapter() - 1], 564, false)
+	add_chapter_recap(content, game.chapter() - 1)
 	var details: Button
 	match game.chapter():
 		4:
-			story_line(content, ZHOU_HENG, "我给你留了整租报价和自建接入表。租下来今天就能用，自建还得等电接好。客户的工单照跑，手里的现金得留够。")
+			story_line(content, ZHOU_HENG, CampaignStory.scenes.chapter_four.scene)
 			content.add_child(paragraph("可以维持现有场地，也可以去「场地」比较整租和自建。自建完成后，可以保留全部吞吐自营，或把部分容量出租。"))
 			details = action("比较场地方案", "default")
 			details.pressed.connect(func() -> void:
@@ -1257,18 +1261,10 @@ func show_later_chapter_brief() -> void:
 				show_locations()
 			)
 		5:
-			var first_net := signed_money(int(game.monthly_bill(1).net))
-			var third_bill := game.monthly_bill(Business.LONG_CONTRACT_MONTH)
-			var records := "首月经营净额是 %s。我要把这张账和后面的交付记录一起对上。" % first_net
-			if int(third_bill.long_contract_income) > 0:
-				var share := roundi(100.0 * int(third_bill.long_contract_income) / int(third_bill.revenue))
-				records += " 青禾一度占单月营收的 %d%%，看看后来有多少客户接上了。" % share
-			else:
-				records += " 第三个月你保留了散单，看看其中有多少客户后来还来下单。"
-			story_line(content, REVIEWER, records)
+			story_line(content, REVIEWER, CampaignStory.scenes.chapter_five.scene)
 			content.add_child(paragraph("从底栏「上市」安排审阅。之后可以照常经营，用两期实际的月末账单改善发行条件。"))
 		_:
-			story_line(content, LIN_LAN, "我还留着最早那张交付单。到了路演那天，会有人问，青禾不续约了还有谁会用你们的机器。")
+			story_line(content, LIN_LAN, CampaignStory.scenes.finale.scene)
 			var filing := "2026 年 12 月结算后" if game.historical_calendar else "结算后"
 			content.add_child(paragraph(filing + "可选稳健发行或扩大募资。条件未到时可以继续经营，下个月按最新数据再申请。"))
 	if details != null:
@@ -2543,19 +2539,33 @@ func start_again() -> void:
 	show_intro()
 
 
-func show_intro() -> void:
-	var content := open_dialog("前情提要", 540, false)
-	content.add_child(words("第一章 · 家中起步", 17, INK, true))
-	story_line(content, LIN_LAN, "工作室又有个镜头没渲完。大机房的报价要整包买，我们只需要几台卡。你要真能按时交付，我就帮你介绍客户。")
-	content.add_child(paragraph("你拿出 %s，在家里腾出两个机柜位。先做完第一单，再把第一个月的账算清。" % money(Business.STARTING_CASH), 15))
+func show_intro(replay := false) -> void:
+	var content := open_dialog("前情提要", 552, replay)
+	var start_date := ModelMarket.date_label(1) if game.historical_calendar else "开业第一天"
+	content.add_child(words("%s · %s" % [start_date, CHAPTER_TITLES[0]], 17, INK, true))
+	var opening: Dictionary = CampaignStory.scenes.opening
+	content.add_child(paragraph(opening.incident, 15, INK))
+	content.add_child(paragraph(opening.decision % money(Business.STARTING_CASH), 15, INK))
+	story_line(content, LIN_LAN, opening.lin_lan)
+	story_line(content, XU_ZHOU, opening.xu_zhou)
+	if replay:
+		var back := action("返回故事回顾", "primary")
+		back.pressed.connect(show_story_recap)
+		content.add_child(back)
+		back.grab_focus()
+		return
+	var choices := row(8)
+	content.add_child(choices)
 	var start := action("开始新手引导", "primary")
 	start.custom_minimum_size.y = 44
+	start.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	start.pressed.connect(finish_intro.bind(true))
-	content.add_child(start)
+	choices.add_child(start)
 	start.grab_focus()
 	var skip := action("跳过引导，直接开始", "default")
+	skip.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	skip.pressed.connect(finish_intro.bind(false))
-	content.add_child(skip)
+	choices.add_child(skip)
 
 
 func finish_intro(with_guide: bool) -> void:
@@ -2571,41 +2581,24 @@ func finish_intro(with_guide: bool) -> void:
 
 func show_story_recap() -> void:
 	var content := open_dialog("故事回顾", 548)
-	content.add_child(words("第一章 · 家中起步", 16, INK, true))
-	content.add_child(paragraph("林岚的工作室缺短期算力，你拿出积蓄在家开工。每一次按时交付，都可能换来一句推荐和下一张订单。"))
-	if game.chapter() > 1:
-		content.add_child(words("第二章 · 扩大经营", 16, INK, true))
-		var second_start := game.first_day_of_month(2) - 1
-		var second_site: Variant = game.history[second_start].get("location") if game.history.size() > second_start else null
-		var decision := "月结后可以留家，也可以迁进托管。"
-		if second_site == Business.Site.HOME:
-			decision = "你选择继续在家用两台机柜经营。"
-		elif second_site == Business.Site.SHARED:
-			decision = "你选择搬进共享托管机房。"
-		content.add_child(paragraph(decision + "林岚提醒你，每张账单和交付记录都可能成为日后上市的底稿。"))
-	if game.chapter() >= 3:
-		content.add_child(words(CHAPTER_TITLES[2], 16, INK, true))
-		var third_bill := game.monthly_bill(Business.LONG_CONTRACT_MONTH)
-		var signed_in_march := game.chapter() == 3 and game.contract_signed_this_month()
-		if signed_in_march or int(third_bill.long_contract_income) > 0 or int(third_bill.contract_penalty) > 0:
-			content.add_child(paragraph("你为青禾制作联盟留出了一张卡。结算时，账本将这笔收入单独列出。"))
-		elif game.chapter() > 3 or not game.long_contract_offer_issue().is_empty():
-			content.add_child(paragraph("青禾提出包用一张卡。你保留了机位，继续为多位客户按单交付。"))
-		else:
-			content.add_child(paragraph("青禾提出包用一张卡。你还可以决定是否签约。"))
+	var entries := content
 	if game.chapter() >= 4:
-		content.add_child(words(CHAPTER_TITLES[3], 16, INK, true))
-		content.add_child(paragraph("你和周衡比较了整租与自建。目前业务在%s运营，累计分区租金 %s。" % [game.venue().name, money(game.tenant_total)]))
-	if game.chapter() >= Business.REVIEW_CHAPTER:
-		content.add_child(words(CHAPTER_TITLES[4], 16, INK, true))
-		content.add_child(paragraph("方棠核对现金、贷款、订单和客户名单。审核采用已经结算的经营账。"))
-	if game.won():
-		content.add_child(words(CHAPTER_TITLES[5], 16, INK, true))
-		var listing_month := game.month_of_day(int(game.company.listed_on)) if game.listed() else game.month()
-		content.add_child(paragraph("第 %d 个月，公司完成%s并上市敲钟。" % [listing_month, Business.LISTING_OFFERS[game.listing_offer].name]))
+		entries = add_scroll_list(content, 404)
+	for chapter in range(1, game.chapter() + 1):
+		entries.add_child(words(CHAPTER_TITLES[chapter - 1], 16, INK, true))
+		entries.add_child(paragraph(CampaignStory.recap(game, chapter), 14, INK))
+	var choices := row(8)
+	content.add_child(choices)
+	var opening := action("重看开场", "default")
+	opening.pressed.connect(show_intro.bind(true))
+	choices.add_child(opening)
 	var back := action("继续经营" if not game.finished else "返回结果", "primary")
 	back.pressed.connect(show_results if game.finished else close_dialog)
-	content.add_child(back)
+	choices.add_child(back)
+
+
+func add_chapter_recap(content: VBoxContainer, previous_chapter: int) -> void:
+	story_line(content, "前情提要", CampaignStory.recap(game, previous_chapter))
 
 
 func story_line(parent: VBoxContainer, speaker: String, text: String) -> void:

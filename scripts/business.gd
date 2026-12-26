@@ -510,6 +510,8 @@ func advance_month(move_to_shared: bool) -> String:
 		if not issue.is_empty():
 			return issue
 		move_to(Site.SHARED)
+	if chapter() == 1 and not history.is_empty():
+		history.back()["chapter_two_site"] = location
 	if listed() and company.filed_month < month():
 		move_share_price(int(CompanyRules.stock.late_report_bps))
 	month_closed = false
