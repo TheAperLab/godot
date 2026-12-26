@@ -39,6 +39,7 @@ const FACILITY_BOOK_VALUE := 80_000
 const EVICTION_THRESHOLD := 20
 const CREDIT_LIMIT := 300_000
 const INTEREST_RATE := 0.006
+const MONTHLY_PRINCIPAL_RATE := 0.10
 const CURRENT_MODEL := -2
 const BILL_FIELDS := ["revenue", "facility_income", "long_contract_income", "review_fee", "costs", "net", "hardware", "energy", "site", "ads", "interest", "boost", "overhead", "maintenance", "wages", "kwh", "api_cost", "contract_penalty"]
 const SAVED_FIELDS := [
@@ -285,6 +286,14 @@ func valid_snapshot() -> bool:
 				continue
 			if not report.get(field) is int:
 				return false
+		if report.has("loan_payment"):
+			var payment: Variant = report.loan_payment
+			if not payment is Dictionary or not payment.get("due") is int or not payment.get("paid") is int:
+				return false
+			if index + 2 != first_day_of_month(month_of_day(index + 1) + 1) or payment.due <= 0 or payment.paid < 0 or payment.paid > payment.due:
+				return false
+			if payment.paid < payment.due and (not bankrupt() or index + 1 != day):
+				return false
 		if index + 1 >= first_day_of_month(LONG_CONTRACT_MONTH + 1):
 			if not report.get("client_revenue") is Dictionary:
 				return false
@@ -360,6 +369,10 @@ func property_value() -> int:
 
 func won() -> bool:
 	return end_reason == "listed"
+
+
+func bankrupt() -> bool:
+	return end_reason == "insolvent"
 
 
 func chapter() -> int:
@@ -738,6 +751,8 @@ func sign_tenant(index: int) -> String:
 
 
 func borrow(amount: int) -> String:
+	if finished or month_closed or amount <= 0:
+		return "当前无法借款。"
 	if debt + amount > CREDIT_LIMIT:
 		return "贷款余额将超过授信上限。"
 	cash += amount
@@ -747,11 +762,22 @@ func borrow(amount: int) -> String:
 
 func repay(amount: int) -> String:
 	amount = mini(amount, debt)
+	if finished or month_closed or amount <= 0:
+		return "当前无法还款。"
 	if cash < amount:
 		return "现金不足以还款。"
 	cash -= amount
 	debt -= amount
 	return ""
+
+
+func principal_due() -> int:
+	return ceili(debt * MONTHLY_PRINCIPAL_RATE) if historical_calendar else 0
+
+
+func settled_loan_payment(period: int) -> Dictionary:
+	var last_day := first_day_of_month(period + 1) - 1
+	return history[last_day - 1].get("loan_payment", {}) if last_day <= history.size() else {}
 
 
 func set_quiet(enabled: bool) -> String:
@@ -1246,7 +1272,7 @@ func next_crew_assignment(offers: Array[Dictionary]) -> Dictionary:
 	var plan := {}
 	var best_daily := -1.0
 	var best_capacity := 0
-	var needs_cash := last_of_month() and cash + int(monthly_bill().net) + int(forecast().net) <= 0
+	var needs_cash := last_of_month() and month_end_cash_forecast(monthly_bill(), forecast()) <= 0
 	var local_models := open_models()
 	for slot in range(jobs.size()):
 		if not device_active(slot) or not jobs[slot].is_empty():
@@ -1396,6 +1422,12 @@ func monthly_bill(month := 0) -> Dictionary:
 	return bill
 
 
+func month_end_cash_forecast(bill: Dictionary, today: Dictionary) -> int:
+	var fixed_cost := int(today.overhead) + int(today.site) + int(today.hardware) + int(today.maintenance) + int(today.interest) + int(CREWS[crew].wage)
+	var days_remaining := days_in_month() - day_of_month()
+	return cash + int(bill.net) + int(today.net) - days_remaining * fixed_cost - principal_due()
+
+
 func settle() -> Dictionary:
 	if finished or awaiting_next_month():
 		return {}
@@ -1443,6 +1475,12 @@ func settle() -> Dictionary:
 	if last_of_month():
 		var bill := monthly_bill()
 		cash += int(bill.net)
+		var due := principal_due()
+		if due > 0:
+			var paid := clampi(cash, 0, due)
+			cash -= paid
+			debt -= paid
+			report["loan_payment"] = {"due": due, "paid": paid}
 		month_closed = true
 		report["month_bill"] = bill
 	campaign = 0

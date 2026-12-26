@@ -173,13 +173,16 @@ func add_scene_notice(overlay: VBoxContainer) -> void:
 	if save_failed:
 		text = "自动存档失败，请检查存储权限。当前进度仍可继续。"
 		ink = ORANGE
+	elif game.bankrupt():
+		text = "公司已破产"
+		ink = ORANGE
 	elif not game.finished and not game.awaiting_next_month():
 		var forecast := game.forecast()
-		if game.last_of_month() and game.cash + int(game.monthly_bill().net) + int(forecast.net) <= 0:
-			text = "按当前计划月末结算后现金不足。"
-			ink = ORANGE
-		elif game.location == Business.Site.HOME and game.neighbors + int(forecast.goodwill) <= Business.EVICTION_THRESHOLD:
+		if game.location == Business.Site.HOME and game.neighbors + int(forecast.goodwill) <= Business.EVICTION_THRESHOLD:
 			text = "今天运营结束后将触发驱逐。请减轻噪音或搬入机房。"
+			ink = ORANGE
+		elif bankruptcy_warning(forecast):
+			text = "破产风险 · 预计月末现金不足，打开「账本」查看。"
 			ink = ORANGE
 		elif int(forecast.contract_penalty) > 0:
 			text = "长约预计无法交付。可在「长约」设置备用 API。"
@@ -196,6 +199,10 @@ func add_scene_notice(overlay: VBoxContainer) -> void:
 	var inset := margin(15, 7, 15, 7)
 	notice.add_child(inset)
 	inset.add_child(words(text, 14, ink, true))
+
+
+func bankruptcy_warning(forecast: Dictionary) -> bool:
+	return game.days_in_month() - game.day_of_month() < 5 and game.month_end_cash_forecast(game.monthly_bill(), forecast) <= 0
 
 
 func tutorial_step() -> Tutorial:
@@ -264,7 +271,7 @@ func add_toolbar(step: Tutorial) -> void:
 	var next_label := "结束第 %d 天  →" % game.day_of_month()
 	var next_action: Callable = close_day
 	if game.finished:
-		next_label = "查看本轮结果  →"
+		next_label = "查看破产结局  →" if game.bankrupt() else "查看本轮结果  →"
 		next_action = show_results
 	elif game.awaiting_next_month():
 		if game.month() >= game.listing_month():
@@ -435,7 +442,7 @@ func show_model_market() -> void:
 		advance.disabled = not game.auto_dispatch
 		advance.pressed.connect(advance_operating_week)
 		content.add_child(advance)
-		content.add_child(paragraph("开启运维自动派单后可批量推进，遇新发布、月结或长约交付风险时暂停。", 12))
+		content.add_child(paragraph("开启运维自动派单后可批量推进。遇到新发布、月结、长约交付风险或破产预警时暂停。", 12))
 
 
 func show_deployment_batch() -> void:
@@ -461,7 +468,8 @@ func advance_operating_week() -> void:
 	var steps := 0
 	var report := {}
 	for index in range(7):
-		if int(game.forecast().contract_penalty) > 0:
+		var forecast := game.forecast()
+		if int(forecast.contract_penalty) > 0 or bankruptcy_warning(forecast):
 			break
 		var next := game.settle()
 		if next.is_empty():
@@ -691,13 +699,20 @@ func show_ledger() -> void:
 	var content := open_dialog("账本", 490)
 	var bill := game.monthly_bill()
 	var closed := game.finished or game.month_closed
+	var today := game.forecast() if not closed else {}
 	content.add_child(words("月末账单" if closed else "今日预估", 15, INK, true))
-	add_bill_rows(content, bill if closed else game.forecast())
+	add_bill_rows(content, bill if closed else today)
 	if closed:
+		add_loan_payment_rows(content, game.settled_loan_payment(game.month()))
 		content.add_child(words("已统一结算" if game.month_closed else "经营提前结束 · 账单未结算", 12, MUTED))
 	else:
 		ledger_pair(content, "本月已累计净额", signed_money(bill.net), delta_color(bill.net), true)
-		content.add_child(words("每月第 %d 天结束后统一收付" % game.days_in_month(), 12, MUTED))
+		var principal := game.principal_due()
+		if principal > 0:
+			ledger_pair(content, "月末应还本金", money(principal), ORANGE)
+		var closing_cash := game.month_end_cash_forecast(bill, today)
+		ledger_pair(content, "预计月末现金", money(closing_cash), ORANGE if closing_cash <= 0 else GREEN, true)
+		content.add_child(paragraph("含已记账收支和今日安排，其余日期按目前固定开支估算。余额为零或负数将触发破产。", 12, MUTED))
 	var history := action("账单记录", "default")
 	history.pressed.connect(show_history)
 	content.add_child(history)
@@ -786,6 +801,13 @@ func add_bill_rows(ledger: VBoxContainer, bill: Dictionary) -> void:
 	ledger_pair(ledger, "净额", signed_money(bill.net), delta_color(bill.net), true)
 
 
+func add_loan_payment_rows(content: VBoxContainer, payment: Dictionary) -> void:
+	if payment.is_empty():
+		return
+	ledger_pair(content, "月末应还本金", money(payment.due), INK)
+	ledger_pair(content, "月末已还本金", money(payment.paid), ORANGE if payment.paid < payment.due else INK)
+
+
 func pick_order(order: Dictionary) -> void:
 	close_dialog()
 	selected = order
@@ -852,6 +874,8 @@ func show_settlement(report: Dictionary, had_deliveries: bool, days := 1) -> voi
 	if report.has("month_bill"):
 		message = "月末已结算 · %s" % signed_money(report.month_bill.net)
 		message_is_error = int(report.month_bill.net) < 0
+		if report.has("loan_payment"):
+			message += " · 已还本金 %s" % money(report.loan_payment.paid)
 	if int(report.trials) > 0:
 		message += " · 试用完成"
 	if int(report.crew_orders) > 0:
@@ -1730,8 +1754,13 @@ func apply_tenant(index: int) -> void:
 func show_bank() -> void:
 	var content := open_dialog("银行贷款", 504)
 	content.add_child(paragraph("每晚按未偿贷款计息，日利率 %.1f%%。净资产计入机房价值和显卡卖价，再扣除贷款本金。" % [Business.INTEREST_RATE * 100.0]))
+	if game.historical_calendar:
+		content.add_child(paragraph("月末统一结息，并偿还当时剩余本金的 %d%%。结算后没有可用现金，公司将破产。" % roundi(Business.MONTHLY_PRINCIPAL_RATE * 100.0)))
 	ledger_pair(content, "当前贷款", money(game.debt), INK, true)
 	ledger_pair(content, "剩余授信", money(Business.CREDIT_LIMIT - game.debt), GREEN)
+	var principal := game.principal_due()
+	if principal > 0:
+		ledger_pair(content, "月末应还本金", money(principal), ORANGE)
 	if game.property_value() > 0:
 		ledger_pair(content, "自有机房账面价值", money(game.property_value()), INK)
 	if game.equipment_value() > 0:
@@ -1774,7 +1803,7 @@ func dialog_choice(parent: VBoxContainer, label: String, chosen: bool) -> Button
 func show_help() -> void:
 	var content := open_dialog("玩法说明", 505)
 	var calendar := "从 2025 年 1 月 1 日开始，按自然月结算。" if game.historical_calendar else "每月固定 30 天。"
-	content.add_child(paragraph(calendar + "开局现金 20 万，每天固定运营费 %s。月底现金大于 ¥0 才能继续，第一章结算后可以留在家里或搬入托管机房。" % money(Business.OPERATING_COST)))
+	content.add_child(paragraph(calendar + "开局现金 20 万，每天固定运营费 %s。月末结算后余额为零或负数时将破产。第一章结算后可以留在家里或搬入托管机房。" % money(Business.OPERATING_COST)))
 	help_step(content, "1", "让客户找到你", "付费投放和降价能增加知名度。交付免费试用也会积累口碑，过度投放和买水军会伤害公众好感。")
 	help_step(content, "2", "控制居家噪音", "家中最多放两台机柜。购买机柜即时付款，经营收支在月末统一结算。静音可降低噪音，邻里好感降到 20 就会被要求搬离。")
 	help_step(content, "3", "签约扩张", "累计 2 单后可部署模型。入住共享机房并累计 4 单后开放并发服务，园区签约容量超过 1 GW 后开放微调。")
@@ -1824,7 +1853,8 @@ func show_title() -> void:
 	var saved_game: Business = saved.get("game")
 	if saved_game != null:
 		var saved_date := ModelMarket.date_label(saved_game.day) if saved_game.historical_calendar else "经典日历 · 第 %d 月第 %d 天" % [saved_game.month(), saved_game.day_of_month()]
-		var resume := action("继续游戏  →  " + saved_date, "primary")
+		var resume_label := "查看破产结局  →  " if saved_game.bankrupt() else "继续游戏  →  "
+		var resume := action(resume_label + saved_date, "primary")
 		resume.custom_minimum_size.y = 50
 		resume.pressed.connect(continue_game.bind(saved))
 		content.add_child(resume)
@@ -1882,6 +1912,8 @@ func slot_summary(saved: Dictionary) -> String:
 		suffix = " · 已结算"
 	if saved_game.won():
 		suffix = " · 已上市"
+	elif saved_game.bankrupt():
+		suffix = " · 已破产"
 	var date := ModelMarket.date_label(saved_game.day) if saved_game.historical_calendar else "经典日历 · 第 %d 月第 %d 天" % [saved_game.month(), saved_game.day_of_month()]
 	return "%s · %s · %s%s" % [
 		date, saved_game.venue().name, money(saved_game.cash), suffix,
@@ -2096,6 +2128,8 @@ func show_history(month := 0) -> void:
 	var closed := month < game.month() or game.month_closed
 	content.add_child(paragraph("经营收支已结算。" if closed else "以下是已累计的经营收支，月末统一结算。"))
 	add_bill_rows(content, game.monthly_bill(month))
+	if closed:
+		add_loan_payment_rows(content, game.settled_loan_payment(month))
 	var first_day := game.first_day_of_month(month)
 	var last_day := mini(game.history.size(), game.first_day_of_month(month + 1) - 1)
 	if last_day < first_day:
@@ -2119,8 +2153,8 @@ func show_results() -> void:
 	var title := "上市敲钟" if won else "本轮经营结束"
 	if game.end_reason == "evicted":
 		title = "你被要求搬离"
-	elif game.end_reason == "insolvent":
-		title = "现金周转失败"
+	elif game.bankrupt():
+		title = "公司破产"
 	var content := open_dialog(title, 560 if won else 460)
 	if won:
 		var celebration := YardView.new()
@@ -2130,7 +2164,20 @@ func show_results() -> void:
 		celebration.show_celebration()
 		var plan: Dictionary = Business.LISTING_OFFERS[game.listing_offer]
 		ledger_pair(content, "第 %d 个月 · %s" % [game.month(), plan.name], money(plan.proceeds), GREEN, true)
-	content.add_child(words("剩余现金 " + money(game.cash), 29, GREEN if won else INK, true))
+	var cash_label := "结算后现金 " if game.bankrupt() else "剩余现金 "
+	var cash_color := GREEN if won else INK
+	if game.bankrupt():
+		cash_color = ORANGE
+	content.add_child(words(cash_label + money(game.cash), 29, cash_color, true))
+	if game.bankrupt():
+		var bill := game.monthly_bill()
+		var payment := game.settled_loan_payment(game.month())
+		ledger_pair(content, "本月经营净额", signed_money(bill.net), delta_color(bill.net))
+		add_loan_payment_rows(content, payment)
+		var unpaid := maxi(0, -game.cash) + int(payment.get("due", 0)) - int(payment.get("paid", 0))
+		if unpaid > 0:
+			ledger_pair(content, "未付到期款项", money(unpaid), ORANGE, true)
+		content.add_child(paragraph("第 %d 个月结算后已无可用现金，公司停止经营。" % game.month()))
 	content.add_child(paragraph("净资产 %s，已交付 %d 单，完成 %d 个微调项目。剩余贷款 %s。" % [
 		money(game.net_worth()), game.delivered, game.trained, money(game.debt)
 	]))
@@ -2141,8 +2188,6 @@ func show_results() -> void:
 		]))
 	if game.end_reason == "evicted":
 		content.add_child(paragraph("邻里好感降到 %d。下轮可以开静音、少租设备或提前搬进机房。" % game.neighbors))
-	elif not won:
-		content.add_child(paragraph("第 %d 个月结算后现金不足。结算后现金大于 ¥0 才能继续。" % game.month()))
 	if won:
 		var first_bill := signed_money(int(game.monthly_bill(1).net))
 		story_line(content, LIN_LAN, "第一张账单的净额是 %s。那时只有楼下的机柜和几张工单。今天客户还在等交付，敲完钟咱们再回去看看。" % first_bill)

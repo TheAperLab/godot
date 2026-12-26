@@ -84,6 +84,7 @@ func _initialize() -> void:
 	verify_racks()
 	verify_marketing()
 	verify_survival()
+	verify_bankruptcy()
 	verify_campaign()
 	verify_staff_and_portfolio()
 	verify_historical_releases()
@@ -242,6 +243,37 @@ func verify_survival() -> void:
 	zero.cash = Business.OPERATING_COST
 	zero.settle()
 	expect(zero.cash == 0 and not zero.won() and zero.end_reason == "insolvent", "Zero cash loses even on the last day")
+
+
+func verify_bankruptcy() -> void:
+	var solvent := Business.new()
+	expect(solvent.borrow(50_000).is_empty(), "Take a loan on the historical calendar")
+	while not solvent.last_of_month():
+		solvent.settle()
+	expect(solvent.cash == 250_000 and solvent.debt == 50_000 and solvent.principal_due() == 5_000, "Interest accrues without drawing cash or principal before month end")
+	var distressed := Business.new()
+	expect(distressed.restore_snapshot(solvent.snapshot()), "Load the same account before month-end settlement")
+	var projected := solvent.month_end_cash_forecast(solvent.monthly_bill(), solvent.forecast())
+	var closing := solvent.settle()
+	expect(closing.month_bill.interest == 9_300 and closing.loan_payment == {"due": 5_000, "paid": 5_000}, "Interest stays in the operating ledger and principal is collected separately")
+	expect(solvent.awaiting_next_month() and solvent.cash == projected and solvent.debt == 45_000, "A funded principal payment reduces both cash and debt")
+	expect(solvent.settle().is_empty() and not solvent.borrow(50_000).is_empty(), "Month end cannot be billed or financed again after closing")
+	var previous_save := solvent.snapshot()
+	previous_save.history.back().erase("loan_payment")
+	previous_save.cash += 5_000
+	previous_save.debt += 5_000
+	var older_account := Business.new()
+	expect(older_account.restore_snapshot(previous_save) and older_account.advance_month(false).is_empty() and older_account.debt == 50_000, "An old closed ledger loads without retroactive principal charges")
+	expect(solvent.advance_month(false).is_empty() and solvent.principal_due() == 4_500 and solvent.settled_loan_payment(1) == closing.loan_payment, "Next month's principal uses the reduced balance while the old bill stays readable")
+
+	expect(distressed.purchase_rack().is_empty() and distressed.purchase_rack().is_empty() and distressed.set_campaign(2).is_empty(), "Create a last-day shortfall with real spending")
+	expect(distressed.month_end_cash_forecast(distressed.monthly_bill(), distressed.forecast()) == -3_300 and not distressed.bankrupt(), "The forecast warns of missing principal before bankruptcy occurs")
+	distressed.settle()
+	expect(distressed.bankrupt() and distressed.cash == 0 and distressed.debt == 48_300, "Partial payment uses available cash and keeps unpaid principal on the books")
+	var restored := Business.new()
+	var payload: Dictionary = Store.unpack(Store.pack({"game": distressed.snapshot()}))
+	expect(restored.restore_snapshot(payload.game) and restored.bankrupt() and restored.settled_loan_payment(1) == {"due": 5_000, "paid": 1_700}, "The saved ending keeps the exact principal due and paid")
+	expect(restored.settle().is_empty() and not restored.advance_month(false).is_empty() and not restored.borrow(50_000).is_empty() and restored.debt == 48_300, "A bankrupt company cannot advance or borrow after loading")
 
 
 func verify_campaign() -> void:
