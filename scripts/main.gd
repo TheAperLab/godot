@@ -482,7 +482,7 @@ func advance_operating_week() -> void:
 			break
 		report = next
 		steps += 1
-		if game.finished or game.month_closed or bool(report.get("facility_opened", false)) or not ModelMarket.recent(game.day, 1).is_empty():
+		if game.finished or game.month_closed or bool(report.get("facility_opened", false)) or not ModelMarket.recent(game.day, 1).is_empty() or not treasury_arrival_notice().is_empty():
 			break
 	if steps > 0:
 		show_settlement(report, had_deliveries, steps)
@@ -722,13 +722,18 @@ func show_ledger() -> void:
 		var closing_cash := game.month_end_cash_forecast(bill, today)
 		ledger_pair(content, "预计月末现金", money(closing_cash), ORANGE if closing_cash <= 0 else GREEN, true)
 		content.add_child(paragraph("含已记账收支和今日安排，其余日期按目前固定开支估算。余额为零或负数将触发破产。", 12, MUTED))
+	var links := row(6)
+	content.add_child(links)
 	var history := action("账单记录", "default")
 	history.pressed.connect(show_history)
-	content.add_child(history)
+	links.add_child(history)
 	if game.historical_calendar and game.chapter() >= 4:
 		var accounting := action("会计与应收款", "default")
 		accounting.pressed.connect(show_accounting)
-		content.add_child(accounting)
+		links.add_child(accounting)
+		var treasury := action("公司资金管理", "default")
+		treasury.pressed.connect(show_treasury)
+		links.add_child(treasury)
 
 
 func show_menu() -> void:
@@ -908,6 +913,8 @@ func show_settlement(report: Dictionary, had_deliveries: bool, days := 1) -> voi
 	if report.get("facility_opened", false):
 		message = "自建机房已投运。可签分区租约，也可保留全量自营吞吐。"
 		message_is_error = false
+	if game.day > int(report.day):
+		message += treasury_arrival_notice()
 	var first_delivery := not had_deliveries and game.delivered > 0
 	if first_delivery:
 		tutorial_enabled = false
@@ -1044,6 +1051,8 @@ func begin_next_month() -> void:
 	var status := "第 %d 个月开始。场地、设备和客户已带入本月。" % game.month()
 	if game.historical_calendar and ModelMarket.quarter_start(game.day) != previous_quarter:
 		status = "新季度 · 模型目录与显卡现货已换批，二手报价已更新。"
+	if issue.is_empty():
+		status += treasury_arrival_notice()
 	update_status(issue, status)
 	if not issue.is_empty():
 		show_chapter_end()
@@ -1056,6 +1065,16 @@ func show_chapter_brief() -> void:
 		2: show_second_chapter_brief()
 		3: show_third_chapter_brief()
 		_: show_later_chapter_brief()
+
+
+func treasury_arrival_notice() -> String:
+	var flows := game.treasury.cash_flows(game.day, game.day)
+	var notice := ""
+	if int(flows.dividends_paid) > 0:
+		notice += " · 股息已派发"
+	if int(flows.deposit_principal_returned) > 0:
+		notice += " · 存款本金已到账"
+	return notice
 
 
 func show_third_chapter_brief() -> void:
@@ -1341,6 +1360,11 @@ func confirm_listing(index: int) -> void:
 	var content := open_dialog("上市路演 · 确认发行", 530)
 	story_line(content, LIN_LAN, "有人问，最早那张渲染单怎么变成了一门生意。给他们看看，这两个月一共为 %d 位客户交了 %d 单。" % [metrics.clients, metrics.deliveries])
 	ledger_pair(content, plan.name + " · 募集资金", money(plan.proceeds), GREEN, true)
+	if game.historical_calendar:
+		var new_shares := game.offering_share_count(index)
+		var founder := int(game.treasury.funds.founder_shares)
+		ledger_pair(content, "新发行股份", "%d 股" % new_shares, INK)
+		ledger_pair(content, "发行后创始人持股", "%.2f%%" % (100.0 * founder / (founder + new_shares)), INK)
 	var continuation := "敲钟后继续经营。股价会随行业行情和公司的月度业绩波动。" if game.historical_calendar else "确认后进入上市结局，并保存本轮经营结果。"
 	content.add_child(paragraph(continuation))
 	var confirm := action("确认发行并敲钟", "primary")
@@ -1390,9 +1414,14 @@ func show_public_company() -> void:
 	var filed := int(game.company.filed_month) == closed_month
 	var status := "已披露" if filed else "待披露" if game.month_closed else "已逾期"
 	ledger_pair(content, "第 %d 月财务报表" % closed_month, status, GREEN if filed else ORANGE)
+	var links := row(6)
+	content.add_child(links)
 	var ledger := action("查看账单", "default")
 	ledger.pressed.connect(show_history.bind(closed_month))
-	content.add_child(ledger)
+	links.add_child(ledger)
+	var shareholders := action("股东与分红", "default")
+	shareholders.pressed.connect(show_shareholders)
+	links.add_child(shareholders)
 	if game.awaiting_next_month():
 		if not filed:
 			var filing := action("披露本月财务报表", "primary")
@@ -1403,6 +1432,126 @@ func show_public_company() -> void:
 		var onward := action("进入下个月" if filed else "暂缓披露，进入下个月", "primary" if filed else "default")
 		onward.pressed.connect(begin_next_month)
 		content.add_child(onward)
+
+
+func show_shareholders() -> void:
+	var content := open_dialog("股东与分红", 535)
+	var funds := game.treasury.funds
+	var total := game.treasury.share_count()
+	var founder := int(funds.founder_shares)
+	var public := int(funds.public_shares)
+	ledger_pair(content, "总股本", "%d 股" % total, INK, true)
+	ledger_pair(content, "创始人持股", "%d 股 · %.2f%%" % [founder, 100.0 * founder / total], INK)
+	ledger_pair(content, "公众股东持股", "%d 股 · %.2f%%" % [public, 100.0 * public / total], INK)
+	ledger_pair(content, "创始人个人股息余额", money(funds.founder_cash), GREEN, true)
+	content.add_child(horizontal_rule())
+	ledger_pair(content, "累计可分配利润", money(maxi(0, int(funds.retained))), INK)
+	ledger_pair(content, "已提取公积金", money(funds.reserve), MUTED)
+	ledger_pair(content, "经营与还款预留", money(game.operating_cash_reserve()), ORANGE)
+	var dividend := game.treasury.last_dividend()
+	if not dividend.is_empty():
+		var state := "待派息" if game.day < int(dividend.pay_on) else "已派息"
+		ledger_pair(content, "最近分红 · " + state, money(dividend.amount), INK)
+		content.add_child(paragraph("登记 %s · 除息 %s · 派息 %s" % [ModelMarket.date_label(dividend.declared_on), ModelMarket.date_label(dividend.ex_on), ModelMarket.date_label(dividend.pay_on)], 12))
+	var issue := game.dividend_issue()
+	if issue.is_empty():
+		var maximum := game.dividend_limit()
+		ledger_pair(content, "本季度分红上限", money(maximum), GREEN, true)
+		var choices := row(6)
+		content.add_child(choices)
+		for percent in CompanyRules.treasury.dividend_options:
+			var amount := floori(maximum * float(percent) / 100.0)
+			var option := action("%d%% · %s" % [int(percent), money(amount)], "default")
+			option.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			option.disabled = amount <= 0
+			option.pressed.connect(confirm_dividend.bind(amount))
+			choices.add_child(option)
+	else:
+		content.add_child(paragraph(issue, 12, MUTED))
+	var back := action("返回股价与披露", "plain")
+	back.pressed.connect(show_public_company)
+	content.add_child(back)
+
+
+func confirm_dividend(amount: int) -> void:
+	var content := open_dialog("确认季度现金分红", 490)
+	var plan := game.treasury.describe_dividend(amount)
+	ledger_pair(content, "公司派出", money(amount), ORANGE, true)
+	ledger_pair(content, "创始人个人到账", money(plan.personal), GREEN)
+	ledger_pair(content, "公众股东到账", money(amount - int(plan.personal)), INK)
+	ledger_pair(content, "每股现金红利", "¥%.4f" % (float(amount) / game.treasury.share_count()), INK)
+	ledger_pair(content, "预留分红后的可用现金", money(game.spendable_cash() - amount), INK)
+	content.add_child(paragraph("确认时登记股东并预留派息现金。下一个工作日除息，再下一个工作日付款。"))
+	var confirm := action("批准分红", "primary")
+	confirm.pressed.connect(apply_dividend.bind(amount))
+	content.add_child(confirm)
+	var back := action("返回持股表", "plain")
+	back.pressed.connect(show_shareholders)
+	content.add_child(back)
+
+
+func apply_dividend(amount: int) -> void:
+	var issue := game.declare_dividend(amount)
+	close_dialog()
+	update_status(issue, "已批准分红，派息资金已预留。")
+	show_shareholders()
+
+
+func show_treasury() -> void:
+	var content := open_dialog("公司资金管理", 515)
+	var terms := CompanyRules.treasury
+	ledger_pair(content, "公司现金", money(game.cash), INK, true)
+	if game.treasury.payable_dividend(game.day) > 0:
+		ledger_pair(content, "已预留待派股息", money(game.treasury.payable_dividend(game.day)), ORANGE)
+	ledger_pair(content, "经营与还款预留", money(game.operating_cash_reserve()), ORANGE)
+	ledger_pair(content, "扣除债务及预留后可投资", money(game.available_treasury_cash()), GREEN, true)
+	content.add_child(horizontal_rule())
+	var deposit: Dictionary = game.treasury.funds.deposit
+	if not deposit.is_empty():
+		ledger_pair(content, "在途存款本金", money(deposit.principal), INK)
+		ledger_pair(content, "到期日", ModelMarket.date_label(deposit.matures_on), INK)
+		ledger_pair(content, "到期利息", money(deposit.interest), GREEN)
+		var early := action("提前取出 · 放弃利息", "default")
+		early.disabled = game.finished
+		early.pressed.connect(confirm_deposit_withdrawal)
+		content.add_child(early)
+	else:
+		content.add_child(paragraph("定期存款 · %d 天 · 游戏内年利率 %.2f%%。到期自动收回本金及利息，提前取出只收回本金。" % [int(terms.deposit_days), float(terms.deposit_annual_bps) / 100.0]))
+		var choices := row(6)
+		content.add_child(choices)
+		for option in terms.deposit_amounts:
+			var amount := int(option)
+			var buy := action("存入 " + money(amount), "default")
+			var issue := game.deposit_issue(amount)
+			buy.disabled = not issue.is_empty()
+			buy.tooltip_text = issue
+			buy.pressed.connect(apply_deposit.bind(amount))
+			choices.add_child(buy)
+	if not game.treasury.funds.deposits_closed.is_empty():
+		var receipt: Dictionary = game.treasury.funds.deposits_closed.back()
+		ledger_pair(content, "最近到账 · " + ModelMarket.date_label(receipt.closed_on), money(int(receipt.earned) + int(receipt.principal)), GREEN)
+	var back := action("返回账本", "plain")
+	back.pressed.connect(show_ledger)
+	content.add_child(back)
+
+
+func confirm_deposit_withdrawal() -> void:
+	var content := open_dialog("提前取出存款", 465)
+	var deposit: Dictionary = game.treasury.funds.deposit
+	content.add_child(paragraph("现在取出可立即收回本金 %s，放弃到期利息 %s。" % [money(deposit.principal), money(deposit.interest)]))
+	var confirm := action("确认取出本金", "primary")
+	confirm.pressed.connect(apply_deposit.bind(0))
+	content.add_child(confirm)
+	var back := action("返回资金管理", "plain")
+	back.pressed.connect(show_treasury)
+	content.add_child(back)
+
+
+func apply_deposit(amount: int) -> void:
+	var issue := game.place_deposit(amount) if amount > 0 else game.withdraw_deposit()
+	close_dialog()
+	update_status(issue, "定期存款已办理。" if amount > 0 else "存款本金已收回。")
+	show_treasury()
 
 
 func add_share_chart(content: VBoxContainer) -> void:
@@ -2324,25 +2473,23 @@ func show_history(month := 0) -> void:
 	next.pressed.connect(show_history.bind(month + 1))
 	tabs.add_child(next)
 	var closed := month < game.month() or game.month_closed
-	content.add_child(paragraph("经营收支已结算。" if closed else "以下是已累计的经营收支，月末统一结算。"))
-	add_bill_rows(content, game.monthly_bill(month))
+	var entries := add_scroll_list(content, 650)
+	entries.add_child(paragraph("经营收支已结算。" if closed else "以下是已累计的经营收支，月末统一结算。"))
+	add_bill_rows(entries, game.monthly_bill(month))
 	if closed:
-		add_loan_payment_rows(content, game.settled_loan_payment(month))
+		add_loan_payment_rows(entries, game.settled_loan_payment(month))
+	var flows := game.treasury_flows(month)
+	for line in [["已派现金股息", -int(flows.dividends_paid)], ["短期存款转出", -int(flows.deposit_principal_placed)], ["存款本金收回", int(flows.deposit_principal_returned)], ["存款利息到账", int(flows.deposit_interest)]]:
+		if line[1] != 0:
+			ledger_pair(entries, line[0], signed_money(line[1]), delta_color(line[1]))
 	var first_day := game.first_day_of_month(month)
 	var last_day := mini(game.history.size(), game.first_day_of_month(month + 1) - 1)
 	if last_day < first_day:
 		return
 	var advanced := int(game.history[last_day - 1].get("receivable_advance", 0))
 	if advanced > 0:
-		ledger_pair(content, "扣除已预支的应收款", signed_money(-advanced), ORANGE)
-	content.add_child(words("每日记录", 13, INK, true))
-	var journal := ScrollContainer.new()
-	journal.custom_minimum_size.y = mini(318, (last_day - first_day + 1) * 32)
-	journal.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	content.add_child(journal)
-	var entries := column(8)
-	entries.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	journal.add_child(entries)
+		ledger_pair(entries, "扣除已预支的应收款", signed_money(-advanced), ORANGE)
+	entries.add_child(words("每日记录", 13, INK, true))
 	for index in range(last_day - 1, first_day - 2, -1):
 		var report := game.history[index]
 		var hint := "第 %d 天  ·  %d 单交付  ·  支出 %s" % [index - first_day + 2, report.completed, money(report.costs)]

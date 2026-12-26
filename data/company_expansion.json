@@ -12,6 +12,17 @@
     "receivable_percent": 50,
     "factoring_fee_percent": 3
   },
+  "treasury": {
+    "founder_shares": 120000,
+    "nominal_share_value": 1,
+    "reserve_profit_percent": 10,
+    "reserve_cap_percent": 50,
+    "cash_reserve_days": 30,
+    "dividend_options": [25, 50, 100],
+    "deposit_days": 30,
+    "deposit_annual_bps": 320,
+    "deposit_amounts": [50000, 200000, 500000]
+  },
   "centers": [
     {"id": "chengdu", "name": "成都 · 国内西南", "awareness": 55, "listed": false, "land": 180000, "build": 480000, "days": 14, "mw": 120, "income": 16000, "daily": 6500},
     {"id": "guiyang", "name": "贵阳 · 国内西南", "awareness": 65, "listed": false, "land": 240000, "build": 720000, "days": 18, "mw": 190, "income": 23500, "daily": 9500},

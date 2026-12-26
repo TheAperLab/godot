@@ -737,6 +737,55 @@ func verify_public_company(game: Business) -> void:
 	CompanyRules.quote_source = saved_source
 	CompanyRules.quote_source_name = saved_source_name
 	CompanyRules.last_quote_day = saved_cutoff
+	verify_treasury(game)
+
+
+func verify_treasury(game: Business) -> void:
+	expect(game.treasury.share_count() == 150_000 and game.treasury.funds.public_shares == 30_000, "The standard IPO adds 30,000 public shares and tracks founder ownership")
+	var prior_save := game.snapshot()
+	prior_save.erase("treasury")
+	var migrated := Business.new()
+	expect(migrated.restore_snapshot(prior_save) and migrated.treasury.snapshot() == game.treasury.snapshot(), "Old listed saves rebuild share ownership and settled earnings without paying past dividends")
+	expect(not game.declare_dividend(1).is_empty(), "A non-quarter month cannot approve dividends")
+	var cash_before := game.cash
+	var worth_before := game.net_worth()
+	expect(game.place_deposit(50_000).is_empty() and game.cash == cash_before - 50_000 and game.net_worth() == worth_before, "Term deposit moves cash to an asset and preserves company net worth")
+	expect(not game.place_deposit(50_000).is_empty() and game.treasury_flows(game.month()).deposit_principal_placed == 50_000, "One active deposit is recorded outside operating profit")
+	var early := Business.new()
+	expect(early.restore_snapshot(game.snapshot()), "An active term deposit survives loading")
+	expect(early.withdraw_deposit().is_empty() and not early.withdraw_deposit().is_empty() and early.cash == cash_before and early.treasury_flows(early.month()).deposit_interest == 0, "Early withdrawal returns principal only and cannot pay twice")
+
+	var matures_on := int(game.treasury.funds.deposit.matures_on)
+	var interest := int(game.treasury.funds.deposit.interest)
+	while game.day < matures_on - 1:
+		if game.awaiting_next_month():
+			game.advance_month(false)
+		else:
+			run_campaign_day(game)
+	var before_maturity := game.cash
+	run_campaign_day(game)
+	expect(game.day == matures_on and game.cash == before_maturity + 50_000 + interest, "Term maturity returns principal and interest on the saved date")
+	expect(game.treasury_flows(game.month()).deposit_interest == interest and game.treasury.funds.deposit.is_empty(), "Deposit interest appears separately in the monthly cash flows")
+
+	while not game.month_closed:
+		run_campaign_day(game)
+	var amount := 150_000
+	expect(game.month() % 3 == 0 and game.dividend_limit() >= amount, "A funded and disclosed quarter has a dividend budget")
+	var before_dividend := game.cash
+	var retained := int(game.treasury.funds.retained)
+	var opening_price := int(game.company.close)
+	expect(game.declare_dividend(amount).is_empty() and not game.declare_dividend(amount).is_empty(), "One dividend can be approved per disclosed quarter")
+	expect(game.cash == before_dividend and game.spendable_cash() == before_dividend - amount and game.treasury.funds.retained == retained - amount, "Approval reserves the cash without paying it and reduces distributable earnings")
+	var restored := Business.new()
+	expect(restored.restore_snapshot(game.snapshot()) and restored.advance_month(false).is_empty(), "Pending dividends can be loaded before the ex-date")
+	expect(restored.company.close == maxi(1, opening_price - 100) and restored.cash == before_dividend, "Ex-dividend reduces the reference price by one yuan before paying shareholders")
+	var report := run_campaign_day(restored)
+	expect(restored.cash == before_dividend - amount and restored.treasury.funds.founder_cash == 120_000, "Payment deducts the full distribution from the company and credits only the founder's share")
+	expect(restored.treasury_flows(restored.month()).dividends_paid == amount and report.net == report.revenue - report.costs, "The cash dividend is reported separately from operating profit")
+	var paid := Business.new()
+	expect(paid.restore_snapshot(restored.snapshot()), "A paid distribution remains paid after loading")
+	run_campaign_day(paid)
+	expect(paid.cash == restored.cash and paid.treasury.funds.founder_cash == 120_000, "Loading and advancing cannot pay the same dividend twice")
 
 
 func market_model_id(name: String) -> int:

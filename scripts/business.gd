@@ -3,6 +3,7 @@ extends RefCounted
 const ModelMarket = preload("res://scripts/model_market.gd")
 const HardwareMarket = preload("res://scripts/hardware_market.gd")
 const CompanyRules = preload("res://scripts/company_rules.gd")
+const CorporateTreasury = preload("res://scripts/corporate_treasury.gd")
 const STARTING_CASH := 200_000
 const DAYS_PER_MONTH := 30
 const CHAPTER_COUNT := 6
@@ -186,6 +187,7 @@ var long_contract_signed_day := 0
 var review_started_on := 0
 var listing_offer := -1
 var company := DEFAULT_COMPANY.duplicate(true)
+var treasury := CorporateTreasury.new()
 var historical_calendar := true
 var api_orders: Array[Dictionary] = []
 var contract_backup := -1
@@ -214,6 +216,7 @@ func snapshot() -> Dictionary:
 	for field in SAVED_FIELDS:
 		state[field] = get(field)
 	state["company"] = company
+	state["treasury"] = treasury.snapshot()
 	return state.duplicate(true)
 
 
@@ -276,7 +279,13 @@ func restore_snapshot(state: Dictionary) -> bool:
 		open_public_market()
 		end_reason = ""
 		finished = false
-	return valid_snapshot()
+	if not valid_snapshot():
+		return false
+	if state.has("treasury"):
+		return state.treasury is Dictionary and treasury.restore(state.treasury, day, listed())
+	if historical_calendar:
+		migrate_treasury()
+	return true
 
 
 func valid_snapshot() -> bool:
@@ -389,7 +398,7 @@ func valid_equipment() -> bool:
 
 func net_worth() -> int:
 	var pending := 0 if month_closed else int(monthly_bill().net) - current_receivable_advance()
-	return cash - debt + pending + property_value() + equipment_value() + racks.size() * RACK_PRICE
+	return spendable_cash() - debt + pending + int(treasury.funds.deposit.get("principal", 0)) + property_value() + equipment_value() + racks.size() * RACK_PRICE
 
 
 func property_value() -> int:
@@ -603,6 +612,128 @@ func open_public_market() -> void:
 	company.close = issue_price
 	company.prior_close = issue_price
 	company.filed_month = month()
+	treasury.funds.public_shares = offering_share_count(listing_offer)
+
+
+func offering_share_count(index: int) -> int:
+	return ceili(int(LISTING_OFFERS[index].proceeds) * 100.0 / int(CompanyRules.stock.issue_price_cents[index]))
+
+
+func migrate_treasury() -> void:
+	treasury = CorporateTreasury.new()
+	var period := 1
+	var closing_day := first_day_of_month(2) - 1
+	var net := 0
+	for report in history:
+		net += int(report.net)
+		if report.day == closing_day:
+			treasury.register_earnings(net)
+			if report.day == company.listed_on:
+				treasury.funds.public_shares = offering_share_count(listing_offer)
+			period += 1
+			closing_day = first_day_of_month(period + 1) - 1
+			net = 0
+
+
+func spendable_cash() -> int:
+	return cash - treasury.payable_dividend(day)
+
+
+func operating_cash_reserve() -> int:
+	var fixed := OPERATING_COST + int(venue().rent) + rent_total() + int(CREWS[crew].wage) + ceili(debt * INTEREST_RATE)
+	if company.accountant:
+		fixed += int(CompanyRules.accounting.daily)
+	for slot in range(owned.size()):
+		if owned[slot]:
+			fixed += int(HARDWARE[slot].maintenance)
+	for id in company.centers:
+		var opens_on := int(company.centers[id])
+		if opens_on > 0 and opens_on <= day + int(CompanyRules.treasury.cash_reserve_days):
+			fixed += int(CompanyRules.centers[id].daily)
+	var booked_shortfall := 0 if month_closed else maxi(0, current_receivable_advance() - int(monthly_bill().net))
+	return fixed * int(CompanyRules.treasury.cash_reserve_days) + booked_shortfall + principal_due()
+
+
+func dividend_limit() -> int:
+	return maxi(0, mini(int(treasury.funds.retained), available_treasury_cash()))
+
+
+func dividend_issue() -> String:
+	if not listed() or finished or not month_closed or month() % 3 != 0 or day <= int(company.listed_on):
+		return "上市后的季度末开放现金分红。"
+	if int(treasury.last_dividend().get("declared_on", 0)) == day:
+		return "本季度已批准现金分红。"
+	if company.filed_month != month():
+		return "请先披露本季度最后一个月的报表。"
+	if dividend_limit() <= 0:
+		return "扣除安全现金后，本季度没有可分配金额。"
+	return ""
+
+
+func declare_dividend(amount: int) -> String:
+	var issue := dividend_issue()
+	if not issue.is_empty():
+		return issue
+	if amount <= 0 or amount > dividend_limit():
+		return "分红金额超过当前可分配上限。"
+	var ex_on := next_business_day(day)
+	treasury.record_dividend(amount, day, ex_on, next_business_day(ex_on))
+	return ""
+
+
+func next_business_day(from_day: int) -> int:
+	var next := from_day + 1
+	while int(ModelMarket.date_at(next).weekday) in [0, 6]:
+		next += 1
+	return next
+
+
+func available_treasury_cash() -> int:
+	var remaining_principal := maxi(0, debt - principal_due())
+	return maxi(0, spendable_cash() - operating_cash_reserve() - remaining_principal)
+
+
+func deposit_issue(amount: int) -> String:
+	if not historical_calendar or chapter() < 4 or finished:
+		return "第四章起可办理公司定期存款。"
+	if not treasury.funds.deposit.is_empty():
+		return "公司已有一笔未到期存款。"
+	if amount <= 0 or amount > available_treasury_cash():
+		return "扣除债务和经营预留后，可投资现金不足。"
+	return ""
+
+
+func place_deposit(amount: int) -> String:
+	var issue := deposit_issue(amount)
+	if not issue.is_empty():
+		return issue
+	treasury.start_deposit(amount, day)
+	cash -= amount
+	return ""
+
+
+func withdraw_deposit() -> String:
+	if finished or treasury.funds.deposit.is_empty():
+		return "当前没有可取出的存款。"
+	cash += treasury.close_deposit(day)
+	return ""
+
+
+func treasury_flows(period: int) -> Dictionary:
+	return treasury.cash_flows(first_day_of_month(period), mini(day, first_day_of_month(period + 1) - 1))
+
+
+func advance_treasury() -> void:
+	var deposit: Dictionary = treasury.funds.deposit
+	if not deposit.is_empty() and day == int(deposit.matures_on):
+		cash += treasury.close_deposit(day)
+	var dividend := treasury.last_dividend()
+	if day == int(dividend.get("ex_on", 0)):
+		company.prior_close = company.close
+		company.close = maxi(1, int(company.close) - int(dividend.per_share_cents))
+	if day == int(dividend.get("pay_on", 0)):
+		cash -= int(dividend.amount)
+		treasury.funds.founder_cash += int(dividend.personal)
 
 
 func move_share_price(basis_points: int) -> void:
@@ -624,7 +755,7 @@ func accountant_issue() -> String:
 		return "第四章起可在经营日聘用资深会计。"
 	if company.accountant:
 		return "资深会计已到岗。"
-	return "现金不足以支付入职费。" if cash < int(CompanyRules.accounting.hire) else ""
+	return "现金不足以支付入职费。" if spendable_cash() < int(CompanyRules.accounting.hire) else ""
 
 
 func hire_accountant() -> String:
@@ -671,7 +802,7 @@ func center_issue(id: String) -> String:
 	if awareness < int(site.awareness):
 		return "知名度达到 %d 后开放。" % int(site.awareness)
 	var investment := int(site.build if company.centers.has(id) else site.land)
-	return "现金不足以支付投资。" if cash <= investment else ""
+	return "现金不足以支付投资。" if spendable_cash() <= investment else ""
 
 
 func invest_center(id: String) -> String:
@@ -872,7 +1003,7 @@ func location_issue(index: int) -> String:
 		return "请先进入园区机房，再签整机房长租协议。"
 	if delivered < int(offer.deals):
 		return "交付 %d 单后，机房才会开放这份协议。" % int(offer.deals)
-	if cash < int(offer.signing_fee):
+	if spendable_cash() < int(offer.signing_fee):
 		return "现金不足以支付签约费。"
 	return ""
 
@@ -902,7 +1033,7 @@ func reserve_grid() -> String:
 		return "进入园区并累计交付 %d 单后可以预订接入容量。" % EXPANSION_DEALS
 	if project_power_mw() >= BUILD_POWER_MW:
 		return "已具备 16 GW 建设容量。"
-	if cash < GRID_FEE:
+	if spendable_cash() < GRID_FEE:
 		return "现金不足以支付接入费。"
 	cash -= GRID_FEE
 	grid_reserved = true
@@ -914,7 +1045,7 @@ func start_construction() -> String:
 		return "当前无法启动新的机房建设。"
 	if project_power_mw() < BUILD_POWER_MW:
 		return "自建机房需要至少 16 GW 的已签约接入容量。"
-	if cash < BUILD_COST:
+	if spendable_cash() < BUILD_COST:
 		return "现金不足以支付建造费。"
 	cash -= BUILD_COST
 	construction_days = BUILD_DAYS
@@ -962,7 +1093,7 @@ func repay(amount: int) -> String:
 	amount = mini(amount, debt)
 	if finished or month_closed or amount <= 0:
 		return "当前无法还款。"
-	if cash < amount:
+	if spendable_cash() < amount:
 		return "现金不足以还款。"
 	cash -= amount
 	debt -= amount
@@ -1177,7 +1308,7 @@ func rack_purchase_issue() -> String:
 		return "本轮经营已结束。"
 	if racks.size() >= rack_limit():
 		return "家中最多放 %d 台机柜，搬入机房后可扩容。" % HOME_RACK_LIMIT if location == Site.HOME else "当前机房的机柜位已满。"
-	if cash < RACK_PRICE:
+	if spendable_cash() < RACK_PRICE:
 		return "现金不足以购买机柜。"
 	return ""
 
@@ -1278,7 +1409,7 @@ func purchase_issue(slot: int, used := false) -> String:
 		return "迁入%s后可以采购。" % LOCATIONS[site].name
 	if not jobs[slot].is_empty():
 		return "设备有已派发的任务，空闲时可以买断。"
-	if cash < purchase_price(slot, used):
+	if spendable_cash() < purchase_price(slot, used):
 		return "现金不足以购买设备。"
 	return "" if leased[slot] else device_rack_issue()
 
@@ -1438,7 +1569,7 @@ func set_crew(level: int) -> String:
 	if delivered < int(replacement.deals):
 		return "累计交付 %d 单后开放雇佣。" % replacement.deals
 	var wages := maxi(crew_wages, int(replacement.wage))
-	if cash < int(replacement.hire):
+	if spendable_cash() < int(replacement.hire):
 		return "现金不足以支付入职费。"
 	cash -= int(replacement.hire)
 	crew = level
@@ -1646,7 +1777,11 @@ func month_end_cash_forecast(bill: Dictionary, today: Dictionary) -> int:
 	var fixed_cost := int(today.overhead) + int(today.site) + int(today.hardware) + int(today.maintenance) + int(today.interest) + int(CREWS[crew].wage)
 	fixed_cost += int(today.accountant_wages) + int(today.center_cost) - int(today.center_income)
 	var days_remaining := days_in_month() - day_of_month()
-	return cash + int(bill.net) + int(today.net) - days_remaining * fixed_cost - principal_due() - current_receivable_advance()
+	var deposit: Dictionary = treasury.funds.deposit
+	var returned := 0
+	if not deposit.is_empty() and int(deposit.matures_on) <= day + days_remaining:
+		returned = int(deposit.principal) + int(deposit.interest)
+	return spendable_cash() + returned + int(bill.net) + int(today.net) - days_remaining * fixed_cost - principal_due() - current_receivable_advance()
 
 
 func settle() -> Dictionary:
@@ -1695,6 +1830,8 @@ func settle() -> Dictionary:
 	history.append(report)
 	if last_of_month():
 		var bill := monthly_bill()
+		if historical_calendar:
+			treasury.register_earnings(int(bill.net) + int(treasury_flows(month()).deposit_interest))
 		var receivable_advance := current_receivable_advance()
 		cash += int(bill.net) - receivable_advance
 		if receivable_advance > 0:
@@ -1734,6 +1871,7 @@ func settle() -> Dictionary:
 
 func advance_day() -> void:
 	day += 1
+	advance_treasury()
 	crew_wages = int(CREWS[crew].wage)
 	crew_dispatched = 0
 	if construction_days > 0:

@@ -6,6 +6,7 @@ const QUOTES_PATH := "res://data/nvda_prices.json"
 
 static var stock: Dictionary
 static var accounting: Dictionary
+static var treasury: Dictionary
 static var centers := {}
 static var providers := {}
 static var providers_by_model := {}
@@ -20,6 +21,7 @@ static func _static_init() -> void:
 	var rules: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(RULES_PATH))
 	stock = rules.stock
 	accounting = rules.accounting
+	treasury = rules.treasury
 	for center in rules.centers:
 		centers[center.id] = center
 	for provider in rules.providers:
